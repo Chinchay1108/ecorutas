@@ -1,0 +1,42 @@
+import 'package:flutter/material.dart';
+import 'core/constants/app_constants.dart';
+import 'core/storage/session_storage.dart';
+import 'core/theme/app_theme.dart';
+import 'features/auth/presentation/login_screen.dart';
+import 'features/citizen/presentation/citizen_shell_screen.dart';
+import 'features/worker/presentation/worker_shell_screen.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SessionStorage.init();
+
+  runApp(const EcoRutasApp());
+}
+
+class EcoRutasApp extends StatelessWidget {
+  const EcoRutasApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    Widget initialScreen;
+
+    if (SessionStorage.isLoggedIn) {
+      if (SessionStorage.activeMode == 'trabajador') {
+        initialScreen = const WorkerShellScreen();
+      } else {
+        initialScreen = const CitizenShellScreen();
+      }
+    } else {
+      initialScreen = const LoginScreen();
+    }
+
+    return MaterialApp(
+      title: AppConstants.appName,
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: ThemeMode.light,
+      home: initialScreen,
+    );
+  }
+}

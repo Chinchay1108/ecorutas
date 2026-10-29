@@ -1,0 +1,167 @@
+class ShiftRoutePoint {
+  final int id;
+  final int orden;
+  final String tipo;
+  final String direccion;
+  final double lat;
+  final double lng;
+
+  ShiftRoutePoint({
+    required this.id,
+    required this.orden,
+    required this.tipo,
+    required this.direccion,
+    required this.lat,
+    required this.lng,
+  });
+
+  factory ShiftRoutePoint.fromJson(Map<String, dynamic> json) {
+    return ShiftRoutePoint(
+      id: json['id'] as int? ?? 0,
+      orden: json['orden'] as int? ?? 0,
+      tipo: json['tipo'] as String? ?? 'paso',
+      direccion: json['direccion'] as String? ?? '',
+      lat: (json['lat'] as num?)?.toDouble() ?? 0.0,
+      lng: (json['lng'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class ShiftRoute {
+  final int id;
+  final String nombre;
+  final String codigo;
+  final int? distanciaM;
+  final int? duracionS;
+  final List<ShiftRoutePoint> puntos;
+
+  ShiftRoute({
+    required this.id,
+    required this.nombre,
+    required this.codigo,
+    this.distanciaM,
+    this.duracionS,
+    required this.puntos,
+  });
+
+  factory ShiftRoute.fromJson(Map<String, dynamic> json) {
+    return ShiftRoute(
+      id: json['id'] as int? ?? 0,
+      nombre: json['nombre'] as String? ?? '',
+      codigo: json['codigo'] as String? ?? '',
+      distanciaM: json['distancia_m'] as int?,
+      duracionS: json['duracion_s'] as int?,
+      puntos: (json['puntos'] as List<dynamic>? ?? [])
+          .map((e) => ShiftRoutePoint.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+}
+
+class ShiftZone {
+  final int id;
+  final String nombre;
+  final String codigo;
+  final String? perimetroGeoJson;
+  final List<ShiftRoute> rutas;
+
+  ShiftZone({
+    required this.id,
+    required this.nombre,
+    required this.codigo,
+    this.perimetroGeoJson,
+    required this.rutas,
+  });
+
+  factory ShiftZone.fromJson(Map<String, dynamic> json) {
+    return ShiftZone(
+      id: json['id'] as int? ?? 0,
+      nombre: json['nombre'] as String? ?? '',
+      codigo: json['codigo'] as String? ?? '',
+      perimetroGeoJson: json['perimetro_geojson'] as String?,
+      rutas: (json['rutas'] as List<dynamic>? ?? [])
+          .map((e) => ShiftRoute.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+}
+
+class ShiftAssignment {
+  final bool hasSchedule;
+  final String? message;
+  final int? detalleId;
+  final String fecha;
+  final String turno;
+  final String horarioTurno;
+  final String colorTurno;
+  final String estadoCamion;
+  final String rolEnTurno;
+  final bool isDriver;
+  final String estadoTurnoPersonal; // 'Pendiente', 'En Curso', 'Finalizado'
+  final String? horaInicioPersonal;
+  final String? horaFinPersonal;
+  final bool entradaMarcada;
+  final String? asistenciaEntradaHora;
+  final bool puedeIniciarTurno;
+  final Map<String, dynamic>? vehiculo;
+  final Map<String, dynamic>? conductor;
+  final List<Map<String, dynamic>> ayudantes;
+  final ShiftZone? zona;
+
+  ShiftAssignment({
+    required this.hasSchedule,
+    this.message,
+    this.detalleId,
+    this.fecha = '',
+    this.turno = '',
+    this.horarioTurno = '',
+    this.colorTurno = '#16a34a',
+    this.estadoCamion = '',
+    this.rolEnTurno = '',
+    this.isDriver = false,
+    this.estadoTurnoPersonal = 'Pendiente',
+    this.horaInicioPersonal,
+    this.horaFinPersonal,
+    this.entradaMarcada = false,
+    this.asistenciaEntradaHora,
+    this.puedeIniciarTurno = false,
+    this.vehiculo,
+    this.conductor,
+    this.ayudantes = const [],
+    this.zona,
+  });
+
+  factory ShiftAssignment.fromJson(Map<String, dynamic> json) {
+    final hasSched = json['tiene_programacion'] as bool? ?? false;
+    if (!hasSched) {
+      return ShiftAssignment(
+        hasSchedule: false,
+        message: json['message'] as String? ?? 'Sin turno programado para hoy.',
+      );
+    }
+
+    return ShiftAssignment(
+      hasSchedule: true,
+      detalleId: json['programacion_detalle_id'] as int?,
+      fecha: json['fecha'] as String? ?? '',
+      turno: json['turno'] as String? ?? '',
+      horarioTurno: json['horario_turno'] as String? ?? '',
+      colorTurno: json['color_turno'] as String? ?? '#16a34a',
+      estadoCamion: json['estado_camion'] as String? ?? '',
+      rolEnTurno: json['rol_en_turno'] as String? ?? '',
+      isDriver: json['es_conductor'] as bool? ?? false,
+      estadoTurnoPersonal: json['estado_turno_personal'] as String? ?? 'Pendiente',
+      horaInicioPersonal: json['hora_inicio_personal'] as String?,
+      horaFinPersonal: json['hora_fin_personal'] as String?,
+      entradaMarcada: json['asistencia_entrada_marcada'] as bool? ?? false,
+      asistenciaEntradaHora: json['asistencia_entrada_hora'] as String?,
+      puedeIniciarTurno: json['puede_iniciar_turno'] as bool? ?? false,
+      vehiculo: json['vehiculo'] as Map<String, dynamic>?,
+      conductor: json['conductor'] as Map<String, dynamic>?,
+      ayudantes: (json['ayudantes'] as List<dynamic>? ?? [])
+          .map((e) => e as Map<String, dynamic>)
+          .toList(),
+      zona: json['zona'] != null ? ShiftZone.fromJson(json['zona'] as Map<String, dynamic>) : null,
+    );
+  }
+}
