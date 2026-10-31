@@ -35,6 +35,7 @@ class AttendanceStatus {
   final int registrosCount;
   final String nextType; // 'Entrada', 'Salida', 'Completado'
   final String jornadaStatus;
+  final String estadoMensaje;
   final String turnoSugerido;
   final List<AttendanceRecord> registrosHoy;
 
@@ -46,6 +47,7 @@ class AttendanceStatus {
     required this.registrosCount,
     required this.nextType,
     required this.jornadaStatus,
+    this.estadoMensaje = '',
     required this.turnoSugerido,
     required this.registrosHoy,
   });
@@ -59,6 +61,7 @@ class AttendanceStatus {
       registrosCount: json['registros_count'] as int? ?? 0,
       nextType: json['siguiente_tipo'] as String? ?? 'Entrada',
       jornadaStatus: json['estado_jornada'] as String? ?? '',
+      estadoMensaje: json['estado_mensaje'] as String? ?? '',
       turnoSugerido: json['turno_sugerido'] as String? ?? '',
       registrosHoy: (json['registros_hoy'] as List<dynamic>? ?? [])
           .map((e) => AttendanceRecord.fromJson(e as Map<String, dynamic>))

@@ -232,7 +232,7 @@ class _WorkerAttendanceTabState extends State<WorkerAttendanceTab> {
 
                   // Botón de Marcación y Estado del Ciclo
                   if (_status?.nextType == 'Entrada') ...[
-                    if ((_status?.registrosCount ?? 0) > 0) ...[
+                    if ((_status?.registrosHoy ?? []).any((r) => r.tipo == 'Entrada')) ...[
                       Container(
                         padding: const EdgeInsets.all(12),
                         margin: const EdgeInsets.only(bottom: 12),
@@ -261,7 +261,7 @@ class _WorkerAttendanceTabState extends State<WorkerAttendanceTab> {
                       label: Text(
                         _isMarking
                             ? 'Registrando...'
-                            : ((_status?.registrosCount ?? 0) == 0
+                            : (!(_status?.registrosHoy ?? []).any((r) => r.tipo == 'Entrada')
                                 ? 'Marcar Entrada de Asistencia'
                                 : 'Marcar Reingreso / Entrada'),
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -278,18 +278,30 @@ class _WorkerAttendanceTabState extends State<WorkerAttendanceTab> {
                       padding: const EdgeInsets.all(12),
                       margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFDCFCE7),
+                        color: (_status?.registrosCount ?? 0) == 0 ? const Color(0xFFFEF3C7) : const Color(0xFFDCFCE7),
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFF86EFAC)),
+                        border: Border.all(
+                          color: (_status?.registrosCount ?? 0) == 0 ? const Color(0xFFFDE68A) : const Color(0xFF86EFAC),
+                        ),
                       ),
                       child: Row(
-                        children: const [
-                          Icon(Icons.check_circle_outline, color: Color(0xFF166534), size: 20),
-                          SizedBox(width: 8),
+                        children: [
+                          Icon(
+                            (_status?.registrosCount ?? 0) == 0 ? Icons.warning_amber_rounded : Icons.check_circle_outline,
+                            color: (_status?.registrosCount ?? 0) == 0 ? const Color(0xFF92400E) : const Color(0xFF166534),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'En servicio activo. Marca salida para refrigerio, almuerzo o fin de turno.',
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF166534)),
+                              (_status?.registrosCount ?? 0) == 0 && (_status?.estadoMensaje.isNotEmpty ?? false)
+                                  ? _status!.estadoMensaje
+                                  : 'En servicio activo. Marca salida para refrigerio, almuerzo o fin de turno.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: (_status?.registrosCount ?? 0) == 0 ? const Color(0xFF92400E) : const Color(0xFF166534),
+                              ),
                             ),
                           ),
                         ],
