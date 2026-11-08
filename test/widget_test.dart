@@ -9,12 +9,25 @@ void main() {
     await SessionStorage.init();
   });
 
-  testWidgets('App renders login screen when unauthenticated', (WidgetTester tester) async {
+  testWidgets('App renders login screen with Figma design when unauthenticated', (WidgetTester tester) async {
     await tester.pumpWidget(const EcoRutasApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('Iniciar Sesión'), findsOneWidget);
-    expect(find.text('DNI o Correo electrónico'), findsOneWidget);
-    expect(find.text('¿Eres vecino y no tienes cuenta? Regístrate como ciudadano'), findsOneWidget);
+    // Validar cabecera oficial
+    expect(find.text('EcoRutas'), findsOneWidget);
+    expect(find.text('Servicio de Recojo de Residuos'), findsOneWidget);
+
+    // Validar selector tipo píldora
+    expect(find.text('Iniciar sesión'), findsOneWidget);
+    expect(find.text('Crear cuenta'), findsOneWidget);
+
+    // Validar tarjetas de selección de rol
+    expect(find.text('Ciudadano'), findsOneWidget);
+    expect(find.text('Trabajador'), findsOneWidget);
+
+    // Validar botón de acción y etiquetas
+    expect(find.text('CORREO ELECTRÓNICO O DNI'), findsOneWidget);
+    expect(find.text('CONTRASEÑA'), findsOneWidget);
+    expect(find.text('Ingresar'), findsOneWidget);
   });
 }

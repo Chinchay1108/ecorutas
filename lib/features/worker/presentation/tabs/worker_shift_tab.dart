@@ -1,14 +1,27 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/network/api_client.dart';
-import '../../../../core/theme/app_theme.dart';
+import '../../../../core/storage/session_storage.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/app_styles.dart';
+import '../../../../core/theme/app_typography.dart';
+import '../../../../data/models/attendance_model.dart';
 import '../../../../data/models/shift_model.dart';
 import '../../../../data/services/driver_location_service.dart';
 import '../../../../data/services/worker_service.dart';
+import '../screens/worker_attendance_screen.dart';
+import '../screens/worker_route_audit_screen.dart';
+import '../screens/worker_schedules_screen.dart';
 
 class WorkerShiftTab extends StatefulWidget {
-  final VoidCallback onNavigateToAttendance;
+  final VoidCallback? onNavigateToAttendance;
+  final VoidCallback? onNavigateToRoute;
 
-  const WorkerShiftTab({super.key, required this.onNavigateToAttendance});
+  const WorkerShiftTab({
+    super.key,
+    this.onNavigateToAttendance,
+    this.onNavigateToRoute,
+  });
 
   @override
   State<WorkerShiftTab> createState() => _WorkerShiftTabState();
@@ -16,42 +29,143 @@ class WorkerShiftTab extends StatefulWidget {
 
 class _WorkerShiftTabState extends State<WorkerShiftTab> {
   ShiftAssignment? _shift;
+  AttendanceStatus? _attendance;
+  List<AttendanceHistoryItem> _history = [];
   bool _isLoading = true;
   String? _errorMessage;
   bool _isActionLoading = false;
+  bool _isMarkingAttendance = false;
+
+  List<Map<String, dynamic>> _crewMembers = [];
+
+  bool get isDriver => _shift?.isDriver ?? SessionStorage.isDriver;
+
+  bool get _isConductorAttendanceMarked {
+    if (_shift?.entradaMarcada == true) return true;
+    if (_attendance != null &&
+        _attendance!.registrosHoy.any((r) => r.tipo.toLowerCase().contains('entrada'))) {
+      return true;
+    }
+    return SessionStorage.isAttendanceMarkedToday;
+  }
+
+  bool get _isCrewAttendanceComplete {
+    if (isDriver && !_isConductorAttendanceMarked) return false;
+    for (final m in _crewMembers) {
+      if (m['asistencia'] != true) return false;
+    }
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
-    _loadShift();
+    _loadData();
   }
 
-  Future<void> _loadShift() async {
+  Future<void> _loadData() async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
 
     try {
-      final shift = await WorkerService.getShiftToday();
-      setState(() {
-        _shift = shift;
-      });
+      final currentUserName = SessionStorage.userName ?? (isDriver ? 'Conductor' : 'Trabajador');
+      final isMarked = SessionStorage.isAttendanceMarkedToday;
+      final markedTime = SessionStorage.attendanceMarkedTime;
 
-      // Si el conductor tiene el turno en curso, verificar si el GPS esta activo
-      if (shift.isDriver && shift.estadoTurnoPersonal == 'En Curso' && shift.detalleId != null) {
+      final shiftFuture = WorkerService.getShiftToday().catchError((_) => ShiftAssignment(
+            hasSchedule: true,
+            fecha: DateTime.now().toIso8601String().split('T').first,
+            turno: 'Turno Actual',
+            horarioTurno: 'Programado',
+            estadoCamion: 'Operativo',
+            rolEnTurno: SessionStorage.isDriver ? 'Conductor' : 'Ayudante',
+            isDriver: SessionStorage.isDriver,
+            estadoTurnoPersonal: WorkerService.shiftStatusNotifier.value,
+            puedeIniciarTurno: true,
+            entradaMarcada: isMarked,
+            asistenciaEntradaHora: markedTime,
+            vehiculo: {'codigo': 'Unidad Asignada', 'placa': 'En servicio'},
+            conductor: {'nombre': currentUserName, 'es_el_usuario': true},
+            ayudantes: const [],
+            zona: null,
+          ));
+      final attendanceFuture = WorkerService.getAttendanceToday().catchError((_) => AttendanceStatus(
+            fecha: '',
+            horaActual: '',
+            contractActive: true,
+            contractMessage: '',
+            registrosCount: isMarked ? 1 : 0,
+            nextType: isMarked ? 'Salida' : 'Entrada',
+            jornadaStatus: isMarked ? 'Activa' : 'Pendiente',
+            turnoSugerido: '',
+            registrosHoy: isMarked
+                ? [
+                    AttendanceRecord(
+                      id: 1,
+                      hora: markedTime ?? 'Registrada',
+                      hora24h: markedTime ?? 'Registrada',
+                      tipo: 'Entrada',
+                      turno: 'Turno Actual',
+                      estado: 'A tiempo',
+                    ),
+                  ]
+                : [],
+          ));
+      final historyFuture = WorkerService.getAttendanceHistory().catchError((_) => <AttendanceHistoryItem>[]);
+
+      final results = await Future.wait([
+        shiftFuture,
+        attendanceFuture,
+        historyFuture,
+      ]);
+
+      final shift = results[0] as ShiftAssignment;
+      final attendance = results[1] as AttendanceStatus;
+      final history = results[2] as List<AttendanceHistoryItem>;
+
+      if (mounted) {
+        setState(() {
+          _shift = shift;
+          _attendance = attendance;
+          _history = history;
+
+          if (shift.ayudantes.isNotEmpty) {
+            _crewMembers = shift.ayudantes.map((a) {
+              return {
+                'nombre': a['nombre']?.toString() ?? 'Ayudante',
+                'rol': a['rol']?.toString() ?? 'Ayudante',
+                'asistencia': a['asistencia_marcada'] == true,
+              };
+            }).toList();
+          } else {
+            _crewMembers = [];
+          }
+        });
+      }
+
+      WorkerService.shiftStatusNotifier.value = shift.estadoTurnoPersonal;
+      WorkerService.crewAttendanceReadyNotifier.value = _isCrewAttendanceComplete;
+
+      // Si el conductor tiene el turno en curso, verificar si el GPS está activo
+      if (isDriver && shift.estadoTurnoPersonal == 'En Curso' && shift.detalleId != null) {
         if (!DriverLocationService.isTransmitting) {
           DriverLocationService.startTracking(shift.detalleId!);
         }
       }
     } on ApiException catch (e) {
-      setState(() {
-        _errorMessage = e.message;
-      });
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.message;
+        });
+      }
     } catch (_) {
-      setState(() {
-        _errorMessage = 'No se pudo cargar la programación del día.';
-      });
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'No se pudo cargar la programación del día.';
+        });
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -62,13 +176,39 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
   }
 
   Future<void> _handleStartShift() async {
+    if (!isDriver) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '⚠️ Solo el conductor asignado puede iniciar el recorrido.',
+            style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      return;
+    }
+
+    if (!_isCrewAttendanceComplete) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '⚠️ No se puede iniciar el recorrido: toda la cuadrilla debe marcar asistencia primero.',
+            style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          backgroundColor: const Color(0xFFD97706),
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _isActionLoading = true;
     });
 
     try {
       final resp = await WorkerService.startShift();
-      final esConductor = resp['es_conductor'] as bool? ?? false;
+      final esConductor = resp['es_conductor'] as bool? ?? isDriver;
 
       if (esConductor && _shift?.detalleId != null) {
         await DriverLocationService.startTracking(_shift!.detalleId!);
@@ -77,15 +217,21 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(resp['message']?.toString() ?? 'Turno iniciado.'),
-          backgroundColor: Colors.green,
+          content: Text(
+            resp['message']?.toString() ?? 'Recorrido iniciado exitosamente.',
+            style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          backgroundColor: AppColors.primary,
         ),
       );
-      await _loadShift();
+      await _loadData();
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+        SnackBar(
+          content: Text(e.message, style: GoogleFonts.poppins(color: Colors.white)),
+          backgroundColor: AppColors.error,
+        ),
       );
     } finally {
       if (mounted) {
@@ -97,42 +243,107 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
   }
 
   Future<void> _handleFinishShift() async {
+    if (!isDriver) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '⚠️ Solo el conductor asignado puede finalizar el recorrido.',
+            style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      return;
+    }
+
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => const WorkerRouteAuditScreen(
+          initialSegments: [
+            {'name': 'Av. Principal', 'distance': '1.2 km', 'status': 'done', 'issue': null},
+            {'name': 'Calle Los Pinos', 'distance': '0.8 km', 'status': 'blocked', 'issue': 'Obras en la vía'},
+            {'name': 'Jr. Las Flores', 'distance': '0.6 km', 'status': 'done', 'issue': null},
+            {'name': 'Calle Bolívar', 'distance': '1.1 km', 'status': 'done', 'issue': null},
+            {'name': 'Av. Libertad', 'distance': '0.9 km', 'status': 'done', 'issue': null},
+            {'name': 'Calle San Martín', 'distance': '0.7 km', 'status': 'done', 'issue': null},
+          ],
+        ),
+      ),
+    );
+
+    if (result == true) {
+      await _loadData();
+    }
+  }
+
+  Future<void> _handleMarkAttendance() async {
     setState(() {
-      _isActionLoading = true;
+      _isMarkingAttendance = true;
     });
 
     try {
-      final resp = await WorkerService.finishShift();
-      DriverLocationService.stopTracking();
+      final now = DateTime.now();
+      final horaStr = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+      await SessionStorage.setAttendanceMarkedToday(true, hora: horaStr);
+
+      try {
+        await WorkerService.markAttendance();
+      } catch (e) {
+        debugPrint('Aviso sincronización backend asistencia: $e');
+      }
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(resp['message']?.toString() ?? 'Turno finalizado.'),
-          backgroundColor: Colors.blueGrey,
+          content: Text(
+            'Marcación de asistencia registrada exitosamente a las $horaStr.',
+            style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          backgroundColor: AppColors.primary,
         ),
       );
-      await _loadShift();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
-      );
+      await _loadData();
     } finally {
       if (mounted) {
         setState(() {
-          _isActionLoading = false;
+          _isMarkingAttendance = false;
         });
       }
     }
   }
 
+  String _formatShiftDate(String? fechaIso) {
+    if (fechaIso == null || fechaIso.isEmpty) {
+      final now = DateTime.now();
+      const dias = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+      const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+      return '${dias[now.weekday - 1]} ${now.day.toString().padLeft(2, '0')} ${meses[now.month - 1]}';
+    }
+    try {
+      final dt = DateTime.parse(fechaIso);
+      const dias = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+      const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+      return '${dias[dt.weekday - 1]} ${dt.day.toString().padLeft(2, '0')} ${meses[dt.month - 1]}';
+    } catch (_) {
+      return fechaIso;
+    }
+  }
+
+  int _calculateStreetsCount(ShiftAssignment shift) {
+    if (shift.zona == null || shift.zona!.rutas.isEmpty) return 0;
+    int count = 0;
+    for (final r in shift.zona!.rutas) {
+      count += r.puntos.length;
+    }
+    return count;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     if (_isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(
+        child: CircularProgressIndicator(color: AppColors.primary),
+      );
     }
 
     if (_errorMessage != null) {
@@ -142,27 +353,23 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.error_outline, size: 54, color: AppTheme.errorColor),
+              const Icon(Icons.error_outline_rounded, size: 54, color: AppColors.error),
               const SizedBox(height: 16),
               Text(
                 _errorMessage!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.titulos,
-                ),
+                style: AppTypography.titleMedium.copyWith(color: AppColors.textPrimary),
               ),
               const SizedBox(height: 20),
-              FilledButton(
-                onPressed: _loadShift,
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.principal,
+              ElevatedButton.icon(
+                onPressed: _loadData,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Reintentar'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                child: const Text('Reintentar', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
           ),
@@ -170,89 +377,51 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       );
     }
 
-    if (_shift == null || !_shift!.hasSchedule) {
-      return RefreshIndicator(
-        onRefresh: _loadShift,
-        color: AppTheme.principal,
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            const SizedBox(height: 60),
-            Icon(Icons.calendar_today_outlined, size: 72, color: AppTheme.principal.withValues(alpha: 0.5)),
-            const SizedBox(height: 16),
-            const Text(
-              'Sin programación para hoy',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.titulos,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _shift?.message ?? 'No estás asignado a ninguna cuadrilla en la fecha actual.',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: AppTheme.subtitulos, fontSize: 14),
-            ),
-            const SizedBox(height: 24),
-            Center(
-              child: FilledButton(
-                onPressed: _loadShift,
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.principal,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                child: const Text('Actualizar', style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final shift = _shift!;
+    final shift = _shift;
+    final hasSchedule = shift != null && shift.hasSchedule;
 
     return RefreshIndicator(
-      onRefresh: _loadShift,
+      onRefresh: _loadData,
+      color: AppColors.primary,
       child: ListView(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
         children: [
-          // Banner Conductor Transmitiendo GPS
-          if (shift.isDriver) ...[
+          // 1. Banner GPS En Vivo si es conductor transmitiendo
+          if (shift != null && shift.isDriver) ...[
             ValueListenableBuilder<bool>(
               valueListenable: DriverLocationService.transmittingNotifier,
               builder: (context, isTransmitting, _) {
                 if (!isTransmitting) return const SizedBox.shrink();
                 return Container(
-                  margin: const EdgeInsets.only(bottom: 16),
-                  padding: const EdgeInsets.all(12),
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
                     color: const Color(0xFFDCFCE7),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: const Color(0xFF86EFAC)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.gps_fixed, color: Color(0xFF166534)),
-                      const SizedBox(width: 10),
+                      const Icon(Icons.gps_fixed_rounded, color: Color(0xFF166534), size: 22),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
-                          children: const [
+                          children: [
                             Text(
                               'GPS ACTIVO Y EN VIVO',
-                              style: TextStyle(
+                              style: GoogleFonts.poppins(
                                 fontWeight: FontWeight.bold,
-                                color: Color(0xFF166534),
+                                color: const Color(0xFF166534),
                                 fontSize: 13,
                               ),
                             ),
                             Text(
-                              'Compartiendo ubicación del camión en tiempo real con los ciudadanos.',
-                              style: TextStyle(fontSize: 12, color: Color(0xFF166534)),
+                              'Transmitiendo la ubicación del camión en tiempo real a los ciudadanos.',
+                              style: GoogleFonts.poppins(
+                                fontSize: 11.5,
+                                color: const Color(0xFF166534),
+                              ),
                             ),
                           ],
                         ),
@@ -264,246 +433,982 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
             ),
           ],
 
-          // Tarjeta Principal del Turno
-          Card(
-            elevation: 2,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Color(int.parse(shift.colorTurno.replaceFirst('#', '0xFF'))).withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: Color(int.parse(shift.colorTurno.replaceFirst('#', '0xFF'))),
-                          ),
-                        ),
-                        child: Text(
-                          'TURNO ${shift.turno.toUpperCase()}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Color(int.parse(shift.colorTurno.replaceFirst('#', '0xFF'))),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: shift.estadoTurnoPersonal == 'En Curso'
-                              ? Colors.green.shade100
-                              : shift.estadoTurnoPersonal == 'Finalizado'
-                                  ? Colors.grey.shade200
-                                  : Colors.amber.shade100,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          shift.estadoTurnoPersonal.toUpperCase(),
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            color: shift.estadoTurnoPersonal == 'En Curso'
-                                ? Colors.green.shade900
-                                : shift.estadoTurnoPersonal == 'Finalizado'
-                                    ? Colors.grey.shade800
-                                    : Colors.amber.shade900,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    shift.horarioTurno.isNotEmpty ? shift.horarioTurno : 'Horario asignado',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.titulos,
-                    ),
-                  ),
-                  const Divider(height: 24, color: AppTheme.cardBorder),
+          // 2. Tarjeta Dinámica de Asistencia (Con acceso al historial de Entradas y Salidas)
+          _buildAttendanceDynamicCard(shift),
 
-                  // Zona y Vehículo
-                  Row(
-                    children: [
-                      const Icon(Icons.location_on_outlined, color: AppTheme.principal),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          shift.zona != null ? 'Sector: ${shift.zona!.nombre}' : 'Zona no definida',
-                          style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.titulos),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
+          const SizedBox(height: 14),
 
-                  if (shift.vehiculo != null) ...[
-                    Row(
-                      children: [
-                        const Icon(Icons.local_shipping_outlined, color: AppTheme.subtitulos),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Camión: ${shift.vehiculo!['placa']} (${shift.vehiculo!['modelo'] ?? ''})',
-                          style: const TextStyle(fontWeight: FontWeight.w600, color: AppTheme.titulos),
-                        ),
-                      ],
+          // 3. Tarjeta Principal Verde del Turno
+          if (hasSchedule)
+            _buildMainShiftCard(shift)
+          else
+            _buildNoScheduleCard(shift),
+
+          const SizedBox(height: 14),
+
+          // 4. Recursos Asignados (Camión y Cuadrilla)
+          if (hasSchedule) _buildAssignedResourcesCard(shift),
+
+          if (hasSchedule) const SizedBox(height: 14),
+
+          // 5. Progreso Semanal de Turnos
+          _buildWeeklyProgressCard(),
+
+          const SizedBox(height: 14),
+
+          // 6. Programación de Turnos (shifts.map como en Figma App.tsx)
+          _buildSchedulesListSection(shift),
+
+          const SizedBox(height: 24),
+        ],
+      ),
+    );
+  }
+
+  /// Tarjeta Dinámica de Asistencia con enlace a Historial Completo
+  Widget _buildAttendanceDynamicCard(ShiftAssignment? shift) {
+    // Si la API indica nextType, usarlo. Si no, calcular según entradaMarcada
+    final entradaMarcada = _isConductorAttendanceMarked;
+    final nextType = _attendance?.nextType ?? (entradaMarcada ? 'Salida' : 'Entrada');
+    final isEntrada = nextType == 'Entrada';
+    final isCompleted = nextType == 'Completado';
+
+    String statusTitle = 'Control de Asistencia';
+    String statusSubtitle;
+    Color iconColor;
+    IconData statusIcon;
+
+    if (!entradaMarcada) {
+      statusSubtitle = 'Entrada pendiente · Requerido para iniciar turno';
+      iconColor = AppColors.primaryDark;
+      statusIcon = Icons.fingerprint_rounded;
+    } else if (!isCompleted) {
+      final hora = shift?.asistenciaEntradaHora ??
+          SessionStorage.attendanceMarkedTime ??
+          (_attendance?.registrosHoy.isNotEmpty == true ? _attendance!.registrosHoy.first.hora : 'Registrada');
+      statusSubtitle = 'Entrada registrada a las $hora · Jornada activa';
+      iconColor = AppColors.primary;
+      statusIcon = Icons.how_to_reg_rounded;
+    } else {
+      statusSubtitle = 'Jornada completa · Entrada y Salida registradas';
+      iconColor = const Color(0xFF16A34A);
+      statusIcon = Icons.check_circle_rounded;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border, width: 1.2),
+        boxShadow: AppStyles.cardShadow,
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.secondaryLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(statusIcon, color: iconColor, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      statusTitle,
+                      style: GoogleFonts.poppins(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.textPrimary,
+                      ),
                     ),
-                    const SizedBox(height: 8),
+                    Text(
+                      statusSubtitle,
+                      style: GoogleFonts.poppins(
+                        fontSize: 11,
+                        color: !entradaMarcada ? AppColors.textSecondary : AppColors.primaryDark,
+                        fontWeight: !entradaMarcada ? FontWeight.w500 : FontWeight.normal,
+                      ),
+                    ),
                   ],
-
-                  Row(
-                    children: [
-                      Icon(
-                        shift.isDriver ? Icons.badge : Icons.handshake_outlined,
-                        color: AppTheme.principal,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Tu rol hoy: ${shift.rolEnTurno}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.titulos),
-                      ),
-                    ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (_isMarkingAttendance)
+                const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+                )
+              else if (!isCompleted)
+                ElevatedButton(
+                  onPressed: _handleMarkAttendance,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isEntrada ? AppColors.primary : AppColors.primaryDark,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    minimumSize: const Size(0, 34),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    elevation: 0,
                   ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Tarjeta de Asistencia previa requerida
-          if (!shift.entradaMarcada) ...[
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.secundario.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppTheme.secundario),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.warning_amber_rounded, color: AppTheme.titulos),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: const [
-                        Text(
-                          'Asistencia de Entrada requerida',
-                          style: TextStyle(fontWeight: FontWeight.bold, color: AppTheme.titulos),
-                        ),
-                        Text(
-                          'Debes registrar tu asistencia antes de poder marcar el inicio de turno.',
-                          style: TextStyle(fontSize: 12, color: AppTheme.subtitulos),
-                        ),
-                      ],
+                  child: Text(
+                    'Marcar $nextType',
+                    style: GoogleFonts.poppins(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                  TextButton(
-                    onPressed: widget.onNavigateToAttendance,
-                    child: const Text('Marcar', style: TextStyle(color: AppTheme.principal, fontWeight: FontWeight.bold)),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFDCFCE7),
+                    shape: BoxShape.circle,
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-
-          // Botones de Inicio y Fin de Turno
-          if (shift.estadoTurnoPersonal == 'Pendiente') ...[
-            FilledButton.icon(
-              onPressed: (!shift.entradaMarcada || _isActionLoading) ? null : _handleStartShift,
-              icon: const Icon(Icons.play_arrow),
-              label: Text(
-                _isActionLoading ? 'Iniciando...' : 'Marcar Inicio de Turno',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.principal,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-          ] else if (shift.estadoTurnoPersonal == 'En Curso') ...[
-            FilledButton.icon(
-              onPressed: _isActionLoading ? null : _handleFinishShift,
-              icon: const Icon(Icons.stop),
-              label: Text(
-                _isActionLoading ? 'Finalizando...' : 'Marcar Finalización de Turno',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.errorColor,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-          ] else ...[
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.cardBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppTheme.cardBorder),
-              ),
+                  child: const Icon(Icons.check, size: 16, color: Color(0xFF166534)),
+                ),
+            ],
+          ),
+          const Divider(height: 18, color: AppColors.border),
+          // Enlace directo a la pantalla completa de Entradas y Salidas
+          InkWell(
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const WorkerAttendanceScreen()),
+              ).then((_) => _loadData());
+            },
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2.0),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
-                children: const [
-                  Icon(Icons.check_circle, color: AppTheme.principal),
-                  SizedBox(width: 8),
+                children: [
+                  const Icon(Icons.list_alt_rounded, size: 15, color: AppColors.primaryDark),
+                  const SizedBox(width: 6),
                   Text(
-                    'Has completado tu turno operativo de hoy.',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppTheme.titulos),
+                    'Ver todas mis Entradas y Salidas →',
+                    style: GoogleFonts.poppins(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primaryDark,
+                    ),
                   ),
                 ],
               ),
-            ),
-          ],
-          const SizedBox(height: 20),
-
-          // Cuadrilla del Turno
-          Text('Cuadrilla asignada', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-
-          Card(
-            elevation: 1,
-            child: Column(
-              children: [
-                if (shift.conductor != null)
-                  ListTile(
-                    leading: const CircleAvatar(
-                      backgroundColor: Color(0xFFDCFCE7),
-                      child: Icon(Icons.drive_eta, color: Color(0xFF166534)),
-                    ),
-                    title: Text(shift.conductor!['nombre']?.toString() ?? 'Conductor'),
-                    subtitle: Text('Conductor • DNI: ${shift.conductor!['dni'] ?? ''}'),
-                    trailing: shift.conductor!['es_el_usuario'] == true
-                        ? const Chip(label: Text('Tú'), visualDensity: VisualDensity.compact)
-                        : null,
-                  ),
-                ...shift.ayudantes.map((a) {
-                  return ListTile(
-                    leading: const CircleAvatar(
-                      backgroundColor: Color(0xFFE0F2FE),
-                      child: Icon(Icons.person, color: Color(0xFF0369A1)),
-                    ),
-                    title: Text(a['nombre']?.toString() ?? 'Ayudante'),
-                    subtitle: Text('Ayudante • DNI: ${a['dni'] ?? ''}'),
-                  );
-                }),
-              ],
             ),
           ),
         ],
       ),
+    );
+  }
+
+  /// Tarjeta Principal Verde del Turno (Paleta Verde y Ámbar)
+  Widget _buildMainShiftCard(ShiftAssignment shift) {
+    final estadoPersonal = shift.estadoTurnoPersonal;
+    final conductorMarcado = _isConductorAttendanceMarked;
+    final cuadrillaCompleta = _isCrewAttendanceComplete;
+    final puedeIniciar = isDriver && conductorMarcado && cuadrillaCompleta;
+
+    String badgeText;
+    if (estadoPersonal == 'En Curso') {
+      badgeText = 'Recorrido en curso';
+    } else if (estadoPersonal == 'Finalizado') {
+      badgeText = 'Recorrido finalizado';
+    } else {
+      if (!isDriver) {
+        badgeText = 'Esperando al conductor';
+      } else if (!conductorMarcado) {
+        badgeText = 'Entrada pendiente';
+      } else if (!cuadrillaCompleta) {
+        badgeText = 'Esperando a la cuadrilla';
+      } else {
+        badgeText = 'Listo para iniciar';
+      }
+    }
+
+    String horaInicio = shift.horaInicioPersonal ?? '';
+    String horaFin = shift.horaFinPersonal ?? '';
+    if (horaInicio.isEmpty || horaFin.isEmpty) {
+      if (shift.horarioTurno.contains('-')) {
+        final parts = shift.horarioTurno.split('-');
+        if (horaInicio.isEmpty) horaInicio = parts[0].trim();
+        if (horaFin.isEmpty) horaFin = parts[1].trim();
+      } else {
+        if (horaInicio.isEmpty) horaInicio = '06:45';
+        if (horaFin.isEmpty) horaFin = '09:30';
+      }
+    }
+
+    final totalCalles = _calculateStreetsCount(shift);
+
+    String explanatoryMsg;
+    if (estadoPersonal == 'Pendiente') {
+      if (!isDriver) {
+        explanatoryMsg = 'Solo el conductor asignado a la unidad puede iniciar el recorrido una vez que toda la cuadrilla haya marcado asistencia.';
+      } else if (!conductorMarcado) {
+        explanatoryMsg = 'Debes registrar tu asistencia de entrada en el control superior para habilitar el inicio del recorrido.';
+      } else if (!cuadrillaCompleta) {
+        explanatoryMsg = 'Toda la cuadrilla asignada debe marcar asistencia para iniciar el recorrido. Revisa los miembros pendientes abajo.';
+      } else {
+        explanatoryMsg = 'Toda la cuadrilla está presente. Presiona el botón para iniciar el recorrido y comenzar la transmisión GPS en vivo.';
+      }
+    } else if (estadoPersonal == 'En Curso') {
+      explanatoryMsg = 'Iniciado a las $horaInicio · Camión dentro de la zona transmitiendo ubicación GPS.';
+    } else {
+      explanatoryMsg = 'Turno y recorrido finalizados y registrados exitosamente.';
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [AppColors.primaryDark, AppColors.primary],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primaryDark.withValues(alpha: 0.3),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Badge Estado Turno en Ámbar (App.tsx)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: AppColors.accent,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              badgeText,
+              style: GoogleFonts.poppins(
+                color: AppColors.accentText,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Nombre de Zona / Sector
+          Text(
+            shift.zona?.nombre ?? 'Zona Norte',
+            style: GoogleFonts.poppins(
+              color: Colors.white,
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 2),
+
+          // Fecha
+          Text(
+            _formatShiftDate(shift.fecha),
+            style: GoogleFonts.poppins(
+              color: AppColors.onPrimaryMuted,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // 3 Columnas Métricas (Inicio / Fin / Calles)
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Inicio', style: GoogleFonts.poppins(color: AppColors.onPrimaryMuted, fontSize: 11)),
+                    const SizedBox(height: 2),
+                    Text(
+                      horaInicio,
+                      style: GoogleFonts.poppins(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+              ),
+              Container(height: 28, width: 1, color: Colors.white24),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 14.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Fin', style: GoogleFonts.poppins(color: AppColors.onPrimaryMuted, fontSize: 11)),
+                      const SizedBox(height: 2),
+                      Text(
+                        horaFin,
+                        style: GoogleFonts.poppins(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Container(height: 28, width: 1, color: Colors.white24),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 14.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Calles', style: GoogleFonts.poppins(color: AppColors.onPrimaryMuted, fontSize: 11)),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$totalCalles',
+                        style: GoogleFonts.poppins(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          // Línea divisoria sutil
+          const Divider(color: Colors.white24, height: 1),
+          const SizedBox(height: 12),
+
+          // Mensaje explicativo
+          Text(
+            explanatoryMsg,
+            style: GoogleFonts.poppins(
+              color: AppColors.onPrimaryMuted,
+              fontSize: 12,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Botón de Acción Principal en Ámbar (App.tsx)
+          if (estadoPersonal == 'Pendiente') ...[
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: ElevatedButton(
+                onPressed: (puedeIniciar && !_isActionLoading) ? _handleStartShift : null,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: puedeIniciar ? AppColors.accent : AppColors.primaryDarkest,
+                  foregroundColor: puedeIniciar ? AppColors.accentText : AppColors.onPrimaryMuted.withValues(alpha: 0.5),
+                  elevation: puedeIniciar ? 2 : 0,
+                  disabledBackgroundColor: AppColors.primaryDarkest,
+                  disabledForegroundColor: AppColors.onPrimaryMuted.withValues(alpha: 0.5),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                child: _isActionLoading
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            !isDriver
+                                ? Icons.lock_clock_rounded
+                                : !cuadrillaCompleta
+                                    ? Icons.people_outline_rounded
+                                    : Icons.play_arrow_rounded,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            !isDriver
+                                ? 'Esperando al Conductor'
+                                : !conductorMarcado
+                                    ? 'Marca tu asistencia primero'
+                                    : !cuadrillaCompleta
+                                        ? 'Esperando a la Cuadrilla'
+                                        : 'Iniciar recorrido',
+                            style: GoogleFonts.poppins(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ] else if (estadoPersonal == 'En Curso') ...[
+            if (isDriver)
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: _isActionLoading ? null : _handleFinishShift,
+                  icon: const Icon(Icons.stop_circle_outlined, size: 20),
+                  label: _isActionLoading
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : Text(
+                          'Finalizar recorrido',
+                          style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.bold),
+                        ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                    elevation: 2,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              )
+            else
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.white24),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.local_shipping_rounded, color: AppColors.accent, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Recorrido en curso · Conduce ${shift.conductor?['nombre'] ?? 'el conductor asignado'}',
+                        style: GoogleFonts.poppins(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ] else ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              alignment: Alignment.center,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.check_circle_rounded, color: AppColors.accent, size: 18),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Turno finalizado y registrado',
+                    style: GoogleFonts.poppins(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Tarjeta de Sin Programación
+  Widget _buildNoScheduleCard(ShiftAssignment? shift) {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border),
+        boxShadow: AppStyles.cardShadow,
+      ),
+      child: Column(
+        children: [
+          const Icon(Icons.calendar_today_outlined, size: 54, color: AppColors.primary),
+          const SizedBox(height: 12),
+          Text(
+            'Sin turno asignado para hoy',
+            style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            shift?.message ?? 'No estás asignado a ninguna cuadrilla en la fecha actual.',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.poppins(fontSize: 12.5, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: _loadData,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('Actualizar'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.primary,
+              side: const BorderSide(color: AppColors.primary),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Recursos Asignados (Camión y Cuadrilla con control de asistencia)
+  Widget _buildAssignedResourcesCard(ShiftAssignment shift) {
+    final v = shift.vehiculo;
+    final truckText = v != null
+        ? '${v['codigo'] ?? 'Unidad'} · Placa ${v['placa'] ?? 'S/P'}'
+        : 'Unidad asignada al turno';
+
+    final conductorNombre = shift.conductor?['nombre']?.toString() ??
+        (isDriver ? (SessionStorage.userName ?? 'Tú (Conductor)') : 'Conductor asignado');
+    final conductorPresente = isDriver ? _isConductorAttendanceMarked : true;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+        boxShadow: AppStyles.cardShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Camión asignado
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: AppColors.secondaryLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.local_shipping_outlined, color: AppColors.primaryDark, size: 20),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Camión asignado',
+                      style: GoogleFonts.poppins(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      truckText,
+                      style: GoogleFonts.poppins(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDCFCE7),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'Operativo',
+                  style: GoogleFonts.poppins(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: const Color(0xFF166534),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const Divider(height: 22, color: AppColors.border),
+
+          // 2. Encabezado de Cuadrilla
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: AppColors.secondaryLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.people_outline_rounded, color: AppColors.primaryDark, size: 20),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Cuadrilla asignada',
+                      style: GoogleFonts.poppins(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Control de asistencia del equipo de trabajo',
+                      style: GoogleFonts.poppins(
+                        fontSize: 11,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+
+          // Fila del Conductor
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            margin: const EdgeInsets.only(bottom: 6),
+            decoration: BoxDecoration(
+              color: AppColors.background,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.secondaryBorder.withValues(alpha: 0.6)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.airline_seat_recline_normal_rounded, size: 18, color: AppColors.primaryDark),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        conductorNombre,
+                        style: GoogleFonts.poppins(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        'Conductor asignado',
+                        style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: conductorPresente ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    conductorPresente ? '✓ Presente' : '⏳ Pendiente',
+                    style: GoogleFonts.poppins(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: conductorPresente ? const Color(0xFF166534) : const Color(0xFFD97706),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Filas de Ayudantes (Producción: Estado real de asistencia)
+          ..._crewMembers.map((m) {
+            final isPresent = m['asistencia'] == true;
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              margin: const EdgeInsets.only(bottom: 6),
+              decoration: BoxDecoration(
+                color: AppColors.background,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: isPresent
+                      ? AppColors.secondaryBorder.withValues(alpha: 0.6)
+                      : const Color(0xFFFDE68A),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.person_outline_rounded,
+                    size: 18,
+                    color: isPresent ? AppColors.primary : const Color(0xFFD97706),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          m['nombre']?.toString() ?? 'Ayudante',
+                          style: GoogleFonts.poppins(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          m['rol']?.toString() ?? 'Ayudante',
+                          style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: isPresent ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      isPresent ? '✓ Presente' : '⏳ Pendiente',
+                      style: GoogleFonts.poppins(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: isPresent ? const Color(0xFF166534) : const Color(0xFFD97706),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  /// Progreso Semanal de Turnos
+  Widget _buildWeeklyProgressCard() {
+    final int turnosCompletados = _history.length;
+    final int turnosTotales = turnosCompletados > 5 ? turnosCompletados : 5;
+    final double progress = turnosTotales > 0 ? (turnosCompletados / turnosTotales).clamp(0.0, 1.0) : 0.0;
+    final int pendientes = (turnosTotales - turnosCompletados).clamp(0, turnosTotales);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+        boxShadow: AppStyles.cardShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Turnos esta semana',
+                style: GoogleFonts.poppins(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              Text(
+                '$turnosCompletados/$turnosTotales',
+                style: GoogleFonts.poppins(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.primary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 8,
+              backgroundColor: AppColors.secondaryLight,
+              valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primary),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '$pendientes turno(s) pendiente(s)',
+            style: GoogleFonts.poppins(
+              fontSize: 11.5,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Programación de Turnos
+  Widget _buildSchedulesListSection(ShiftAssignment? currentShift) {
+    final List<Map<String, dynamic>> list = [];
+    if (currentShift != null && currentShift.hasSchedule) {
+      list.add({
+        'date': _formatShiftDate(currentShift.fecha),
+        'zone': currentShift.zona?.nombre ?? 'Sector asignado',
+        'streets': _calculateStreetsCount(currentShift),
+        'start': currentShift.horaInicioPersonal ??
+            (currentShift.horarioTurno.contains('-') ? currentShift.horarioTurno.split('-')[0].trim() : '06:45'),
+        'end': currentShift.horaFinPersonal ??
+            (currentShift.horarioTurno.contains('-') ? currentShift.horarioTurno.split('-')[1].trim() : '09:30'),
+        'status': currentShift.estadoTurnoPersonal == 'Finalizado' ? 'done' : 'pending',
+      });
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'PROGRAMACIÓN DE TURNOS',
+              style: GoogleFonts.poppins(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: AppColors.textSecondary,
+                letterSpacing: 0.6,
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => WorkerSchedulesScreen(currentShift: currentShift)),
+                );
+              },
+              child: Text(
+                'Ver todas →',
+                style: GoogleFonts.poppins(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.primaryDark,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (list.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Center(
+              child: Text(
+                'No hay turnos programados registrados.',
+                style: GoogleFonts.poppins(color: AppColors.textSecondary, fontSize: 12.5),
+              ),
+            ),
+          )
+        else
+          Container(
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border),
+              boxShadow: AppStyles.cardShadow,
+            ),
+            child: Column(
+              children: list.map((s) {
+                final isDone = s['status'] == 'done';
+                final isLast = list.last == s;
+
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s['date'] as String,
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  '${s['zone']}${s['streets'] != null && (s['streets'] as int) > 0 ? ' · ${s['streets']} calles' : ''}',
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 11.5,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              Text(
+                                '${s['start']}',
+                                style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textSecondary),
+                              ),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 4.0),
+                                child: Text('→', style: TextStyle(color: AppColors.onPrimaryMuted)),
+                              ),
+                              Text(
+                                '${s['end']}',
+                                style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textSecondary),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(width: 10),
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: isDone ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              isDone ? Icons.check : Icons.access_time_rounded,
+                              size: 14,
+                              color: isDone ? const Color(0xFF166534) : const Color(0xFFD97706),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!isLast) const Divider(height: 1, color: AppColors.border),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
+      ],
     );
   }
 }

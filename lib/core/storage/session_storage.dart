@@ -40,6 +40,13 @@ class SessionStorage {
 
   static bool get isWorker => accountType == 'trabajador';
 
+  static bool get isDriver {
+    final u = user;
+    if (u == null) return true;
+    final tipo = (u['tipo_personal'] ?? u['rol'] ?? u['cargo'] ?? '').toString().toLowerCase();
+    return u['es_conductor'] == true || tipo.contains('conductor') || tipo.contains('chofer');
+  }
+
   static String get activeMode => prefs.getString(_keyActiveMode) ?? accountType;
 
   static Future<void> setActiveMode(String mode) async {
@@ -53,6 +60,58 @@ class SessionStorage {
       return jsonDecode(raw) as Map<String, dynamic>;
     } catch (_) {
       return null;
+    }
+  }
+
+  static String? get userName {
+    final u = user;
+    if (u == null) return null;
+    return u['nombre']?.toString() ?? u['name']?.toString();
+  }
+
+  static int? get userId {
+    final u = user;
+    if (u == null) return null;
+    return u['id'] as int?;
+  }
+
+  static int? get userZoneId {
+    final u = user;
+    if (u == null) return null;
+    return u['zona_id'] as int?;
+  }
+
+  static String? get userZoneNombre {
+    final u = user;
+    if (u == null) return null;
+    return u['zona_nombre']?.toString();
+  }
+
+  static Future<void> updateUserZone({required int zonaId, required String zonaNombre}) async {
+    final u = user ?? <String, dynamic>{};
+    u['zona_id'] = zonaId;
+    u['zona_nombre'] = zonaNombre;
+    await prefs.setString(_keyUser, jsonEncode(u));
+  }
+
+  static String get _todayDateStr => DateTime.now().toIso8601String().split('T').first;
+
+  static bool get isAttendanceMarkedToday {
+    final key = 'attendance_${userId ?? "u"}_$_todayDateStr';
+    return prefs.getBool(key) ?? false;
+  }
+
+  static String? get attendanceMarkedTime {
+    final key = 'attendance_time_${userId ?? "u"}_$_todayDateStr';
+    return prefs.getString(key);
+  }
+
+  static Future<void> setAttendanceMarkedToday(bool marked, {String? hora}) async {
+    final key = 'attendance_${userId ?? "u"}_$_todayDateStr';
+    final keyTime = 'attendance_time_${userId ?? "u"}_$_todayDateStr';
+    await prefs.setBool(key, marked);
+    if (hora != null) {
+      await prefs.setString(keyTime, hora);
     }
   }
 

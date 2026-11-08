@@ -143,6 +143,11 @@ class CitizenProfileTab extends StatelessWidget {
                     title: const Text('Teléfono'),
                     subtitle: Text(telefono),
                   ),
+                ListTile(
+                  leading: const Icon(Icons.location_city_outlined),
+                  title: const Text('Sector / Zona de Cobertura'),
+                  subtitle: Text(SessionStorage.userZoneNombre ?? 'Sector Municipal'),
+                ),
                 if (direccion.isNotEmpty)
                   ListTile(
                     leading: const Icon(Icons.home_outlined),

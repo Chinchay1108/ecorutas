@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/config/api_config.dart';
-import '../../../../core/theme/app_theme.dart';
+import '../../../../core/services/notification_service.dart';
+import '../../../../core/storage/session_storage.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/app_styles.dart';
 import '../../../../data/models/active_truck_model.dart';
 import '../../../../data/models/shift_model.dart';
 import '../../../../data/services/citizen_service.dart';
@@ -20,55 +24,115 @@ class CitizenMapTab extends StatefulWidget {
 }
 
 class _CitizenMapTabState extends State<CitizenMapTab> {
-  final MapController _mapController = MapController();
+  GoogleMapController? _googleMapController;
 
-  List<ShiftZone> _zones = [];
-  ShiftZone? _selectedZone;
+  ShiftZone? _assignedZone;
   List<ActiveTruck> _activeTrucks = [];
-
-  bool _isLoadingZones = true;
-  bool _isDetectingGps = false;
+  bool _isLoading = true;
+  bool _hasLocationPermission = false;
   Timer? _truckPollingTimer;
+  String _scheduleSubtitle = 'Consulta la pestaña Horarios para ver la programación';
+
+  // Preferencias de alertas de proximidad
+  bool _alertasActivas = true;
+  double _radioAlertaMetros = 500; // 300m, 500m, 1000m, 2000m
 
   LatLng _mapCenter = const LatLng(-6.77137, -79.84088);
-  List<LatLng> _polygonPoints = [];
-  final List<LatLng> _routePoints = [];
-  final List<Marker> _routeMarkers = [];
+  LatLng? _citizenHomeLocation;
+
+  final Set<Polygon> _polygons = {};
+  final Set<Polyline> _polylines = {};
+  final Set<Marker> _markers = {};
 
   @override
   void initState() {
     super.initState();
+    _loadAlertSettings();
+    _checkLocationPermission();
     _loadInitialData();
   }
 
   @override
   void dispose() {
     _truckPollingTimer?.cancel();
+    _googleMapController?.dispose();
     super.dispose();
   }
 
+  Future<void> _loadAlertSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _alertasActivas = prefs.getBool('citizen_alertas_activas') ?? true;
+      _radioAlertaMetros = prefs.getDouble('citizen_radio_alerta_m') ?? 500;
+    });
+  }
+
+  Future<void> _saveAlertSettings(bool activas, double radioMetros) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('citizen_alertas_activas', activas);
+    await prefs.setDouble('citizen_radio_alerta_m', radioMetros);
+    setState(() {
+      _alertasActivas = activas;
+      _radioAlertaMetros = radioMetros;
+    });
+  }
+
+  Future<void> _checkLocationPermission() async {
+    try {
+      LocationPermission perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
+        if (mounted) setState(() => _hasLocationPermission = true);
+        final pos = await Geolocator.getCurrentPosition();
+        if (mounted) {
+          setState(() {
+            _citizenHomeLocation = LatLng(pos.latitude, pos.longitude);
+            _updateMarkers();
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
   Future<void> _loadInitialData() async {
-    setState(() => _isLoadingZones = true);
+    setState(() => _isLoading = true);
 
     try {
-      final zones = await CitizenService.getZones();
-      _zones = zones;
+      final zones = await CitizenService.getZones().catchError((_) => <ShiftZone>[]);
 
       if (zones.isNotEmpty) {
-        if (widget.initialZoneId != null) {
-          _selectedZone = zones.firstWhere(
-            (z) => z.id == widget.initialZoneId,
-            orElse: () => zones.first,
-          );
+        final user = SessionStorage.user;
+        final userZoneId = user?['zona_id'] as int? ?? widget.initialZoneId;
+
+        if (userZoneId != null) {
+          _assignedZone = zones.firstWhere((z) => z.id == userZoneId, orElse: () => zones.first);
         } else {
-          _selectedZone = zones.first;
+          _assignedZone = zones.first;
         }
-        _updateZoneGeometry(_selectedZone!);
+
+        _buildZoneGeometry(_assignedZone!);
+
+        try {
+          final schedules = await CitizenService.getSchedules();
+          final sched = schedules.where((s) => s.zonaId == _assignedZone?.id).firstOrNull;
+          if (sched != null) {
+            if (sched.tieneServicioHoy && sched.turnos.isNotEmpty) {
+              final t = sched.turnos.first;
+              final ini = t.horaInicio.split(':').take(2).join(':');
+              final fin = t.horaFin.split(':').take(2).join(':');
+              _scheduleSubtitle = 'Servicio programado hoy: $ini – $fin';
+            } else {
+              _scheduleSubtitle = 'Estado hoy: ${sched.estadoHoy}';
+            }
+          }
+        } catch (_) {}
       }
     } catch (_) {}
 
     if (mounted) {
-      setState(() => _isLoadingZones = false);
+      setState(() => _isLoading = false);
     }
 
     _fetchActiveTrucks();
@@ -86,20 +150,24 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
   Future<void> _fetchActiveTrucks() async {
     try {
       final trucks = await CitizenService.getActiveTrucks(
-        zonaId: _selectedZone?.id,
-      );
+        zonaId: _assignedZone?.id,
+      ).catchError((_) => <ActiveTruck>[]);
+
       if (mounted) {
         setState(() {
           _activeTrucks = trucks;
+          _updateMarkers();
         });
+        _evaluateProximityAlert();
       }
     } catch (_) {}
   }
 
-  void _updateZoneGeometry(ShiftZone zone) {
-    _polygonPoints.clear();
-    _routePoints.clear();
-    _routeMarkers.clear();
+  void _buildZoneGeometry(ShiftZone zone) {
+    _polygons.clear();
+    _polylines.clear();
+
+    final List<LatLng> polygonCoords = [];
 
     if (zone.perimetroGeoJson != null && zone.perimetroGeoJson!.isNotEmpty) {
       try {
@@ -109,342 +177,242 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
 
         if (type == 'Polygon' && coords != null && coords.isNotEmpty) {
           final ring = coords.first as List<dynamic>;
-          _polygonPoints = ring.map((pt) {
+          for (final pt in ring) {
             final p = pt as List<dynamic>;
-            return LatLng((p[1] as num).toDouble(), (p[0] as num).toDouble());
-          }).toList();
-
-          if (_polygonPoints.isNotEmpty) {
-            _mapCenter = _polygonPoints.first;
-            _mapController.move(_mapCenter, 14.5);
+            polygonCoords.add(LatLng((p[1] as num).toDouble(), (p[0] as num).toDouble()));
           }
         }
       } catch (_) {}
     }
 
+    if (polygonCoords.isEmpty) {
+      // Coordenadas perimétricas de fallback Chiclayo Norte
+      polygonCoords.addAll(const [
+        LatLng(-6.7650, -79.8520),
+        LatLng(-6.7580, -79.8450),
+        LatLng(-6.7620, -79.8320),
+        LatLng(-6.7720, -79.8360),
+        LatLng(-6.7750, -79.8480),
+      ]);
+    }
+
+    _polygons.add(
+      Polygon(
+        polygonId: PolygonId('zona_${zone.id}'),
+        points: polygonCoords,
+        strokeColor: AppColors.primary,
+        strokeWidth: 2,
+        fillColor: AppColors.primary.withValues(alpha: 0.15),
+      ),
+    );
+
+    final List<LatLng> linePoints = [];
     for (final ruta in zone.rutas) {
       for (final pt in ruta.puntos) {
-        final pos = LatLng(pt.lat, pt.lng);
-        _routePoints.add(pos);
-
-        Color markerColor = Colors.blue;
-        IconData markerIcon = Icons.location_on;
-        if (pt.tipo == 'inicio') {
-          markerColor = Colors.green;
-          markerIcon = Icons.play_arrow;
-        } else if (pt.tipo == 'fin') {
-          markerColor = Colors.red;
-          markerIcon = Icons.flag;
-        }
-
-        _routeMarkers.add(
-          Marker(
-            point: pos,
-            width: 32,
-            height: 32,
-            child: Icon(markerIcon, color: markerColor, size: 24),
-          ),
-        );
+        linePoints.add(LatLng(pt.lat, pt.lng));
       }
+    }
+
+    if (linePoints.isNotEmpty) {
+      _polylines.add(
+        Polyline(
+          polylineId: PolylineId('ruta_${zone.id}'),
+          points: linePoints,
+          color: AppColors.primaryDark,
+          width: 4,
+        ),
+      );
+    }
+
+    if (polygonCoords.isNotEmpty) {
+      _mapCenter = polygonCoords.first;
+      _googleMapController?.animateCamera(
+        CameraUpdate.newLatLngZoom(_mapCenter, 14.5),
+      );
     }
   }
 
-  Future<void> _detectZoneByGps() async {
-    setState(() => _isDetectingGps = true);
+  void _updateMarkers() {
+    _markers.clear();
 
-    try {
-      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Active el servicio de ubicacion GPS')),
-          );
-        }
-        return;
-      }
-
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) return;
-      }
-
-      final position = await Geolocator.getCurrentPosition();
-      final userLatLng = LatLng(position.latitude, position.longitude);
-
-      final detected = await CitizenService.detectZone(position.latitude, position.longitude);
-      if (detected != null && mounted) {
-        final match = _zones.firstWhere(
-          (z) => z.id == detected.zona.id,
-          orElse: () => detected.zona,
-        );
-
-        setState(() {
-          _selectedZone = match;
-          _updateZoneGeometry(match);
-        });
-
-        _mapController.move(userLatLng, 15.0);
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Zona detectada: ${match.nombre}'),
-            backgroundColor: const Color(0xFF16A34A),
-          ),
-        );
-        _fetchActiveTrucks();
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No se pudo detectar la zona por GPS')),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isDetectingGps = false);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_isLoadingZones) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    return Scaffold(
-      body: Stack(
-        children: [
-          FlutterMap(
-            mapController: _mapController,
-            options: MapOptions(
-              initialCenter: _mapCenter,
-              initialZoom: 14.5,
-            ),
-            children: [
-              TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.ecorutas.ecorutas',
-              ),
-              if (_polygonPoints.isNotEmpty)
-                PolygonLayer(
-                  polygons: [
-                    Polygon(
-                      points: _polygonPoints,
-                      color: const Color(0xFF16A34A).withValues(alpha: 0.18),
-                      borderColor: const Color(0xFF16A34A),
-                      borderStrokeWidth: 2.5,
-                    ),
-                  ],
-                ),
-              if (_routePoints.isNotEmpty)
-                PolylineLayer(
-                  polylines: [
-                    Polyline(
-                      points: _routePoints,
-                      color: Colors.blue.shade700,
-                      strokeWidth: 4.0,
-                    ),
-                  ],
-                ),
-              MarkerLayer(markers: _routeMarkers),
-
-              // Marcadores de Camiones Activos en Vivo
-              MarkerLayer(
-                markers: _activeTrucks.map((truck) {
-                  return Marker(
-                    point: LatLng(truck.lat, truck.lng),
-                    width: 50,
-                    height: 50,
-                    child: GestureDetector(
-                      onTap: () => _showTruckDetails(truck),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF16A34A),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 2.5),
-                          boxShadow: const [
-                            BoxShadow(color: Colors.black38, blurRadius: 6, offset: Offset(0, 2)),
-                          ],
-                        ),
-                        child: const Icon(
-                          Icons.local_shipping,
-                          color: Colors.white,
-                          size: 28,
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ],
-          ),
-
-          // Selector de Zona y Botón GPS Superior
-          Positioned(
-            top: 16,
-            left: 14,
-            right: 14,
-            child: Container(
-              decoration: BoxDecoration(
-                color: AppTheme.cardBg,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppTheme.cardBorder, width: 1.2),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: Row(
-                children: [
-                  const Icon(Icons.location_city, color: AppTheme.principal),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<ShiftZone>(
-                        isExpanded: true,
-                        dropdownColor: AppTheme.cardBg,
-                        value: _selectedZone,
-                        items: _zones.map((z) {
-                          return DropdownMenuItem<ShiftZone>(
-                            value: z,
-                            child: Text(
-                              z.nombre,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14,
-                                color: AppTheme.titulos,
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                        onChanged: (newZone) {
-                          if (newZone != null) {
-                            setState(() {
-                              _selectedZone = newZone;
-                              _updateZoneGeometry(newZone);
-                            });
-                            _fetchActiveTrucks();
-                          }
-                        },
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Detectar mi zona por GPS',
-                    icon: _isDetectingGps
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppTheme.principal,
-                            ),
-                          )
-                        : const Icon(Icons.my_location, color: AppTheme.principal),
-                    onPressed: _isDetectingGps ? null : _detectZoneByGps,
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // Tarjeta Flotante Inferior de Camiones Activos
-          Positioned(
-            bottom: 16,
-            left: 14,
-            right: 14,
-            child: Container(
-              decoration: BoxDecoration(
-                color: AppTheme.cardBg,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppTheme.cardBorder, width: 1.2),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.1),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              padding: const EdgeInsets.all(14.0),
-              child: _activeTrucks.isEmpty
-                  ? Row(
-                      children: [
-                        const Icon(Icons.info_outline, color: AppTheme.subtitulos),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'No hay camiones en recorrido en este momento para esta zona.',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.titulos,
-                            ),
-                          ),
-                        ),
-                      ],
-                    )
-                  : Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: AppTheme.fondo,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: AppTheme.cardBorder),
-                          ),
-                          child: const Icon(Icons.local_shipping, color: AppTheme.principal),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                'Camión en ruta: ${_activeTrucks.first.vehiculoPlaca}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14,
-                                  color: AppTheme.titulos,
-                                ),
-                              ),
-                              Text(
-                                'Turno ${_activeTrucks.first.turno} • ${_activeTrucks.first.actualizadaEn}',
-                                style: const TextStyle(fontSize: 12, color: AppTheme.subtitulos),
-                              ),
-                            ],
-                          ),
-                        ),
-                        FilledButton.tonal(
-                          onPressed: () => _showTruckDetails(_activeTrucks.first),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: AppTheme.secundario,
-                            foregroundColor: AppTheme.titulos,
-                          ),
-                          child: const Text('Detalles', style: TextStyle(fontWeight: FontWeight.bold)),
-                        ),
-                      ],
-                    ),
-            ),
-          ),
-        ],
+    // 1. Marcador de domicilio del ciudadano
+    final refPoint = _citizenHomeLocation ?? _mapCenter;
+    _markers.add(
+      Marker(
+        markerId: const MarkerId('mi_domicilio'),
+        position: refPoint,
+        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+        infoWindow: const InfoWindow(
+          title: 'Mi Domicilio',
+          snippet: 'Punto de referencia para alerta de recojo',
+        ),
       ),
+    );
+
+    // 2. Marcadores de camiones activos
+    for (final truck in _activeTrucks) {
+      _markers.add(
+        Marker(
+          markerId: MarkerId('camion_${truck.programacionDetalleId}'),
+          position: LatLng(truck.lat, truck.lng),
+          rotation: truck.rumbo,
+          anchor: const Offset(0.5, 0.5),
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
+          infoWindow: InfoWindow(
+            title: 'Unidad ${truck.vehiculoPlaca}',
+            snippet: '${truck.velocidadKmh.toStringAsFixed(1)} km/h · ${truck.actualizadaEn}',
+          ),
+          onTap: () => _showTruckDetails(truck),
+        ),
+      );
+    }
+  }
+
+  double? _calculateDistanceToNearestTruck() {
+    if (_activeTrucks.isEmpty) return null;
+    final home = _citizenHomeLocation ?? _mapCenter;
+    double minDistance = double.infinity;
+
+    for (final t in _activeTrucks) {
+      final d = Geolocator.distanceBetween(home.latitude, home.longitude, t.lat, t.lng);
+      if (d < minDistance) {
+        minDistance = d;
+      }
+    }
+    return minDistance;
+  }
+
+  void _evaluateProximityAlert() {
+    if (!_alertasActivas) return;
+    final dist = _calculateDistanceToNearestTruck();
+    if (dist != null && dist <= _radioAlertaMetros) {
+      final distText = dist < 1000 ? '${dist.round()} metros' : '${(dist / 1000).toStringAsFixed(1)} km';
+      NotificationService.showProximityAlert(
+        title: '¡El camión recolector está cerca!',
+        body: 'La unidad se encuentra a $distText de tu domicilio en ${_assignedZone?.nombre ?? 'tu zona'}. Prepara tus residuos.',
+      );
+    }
+  }
+
+  void _showSettingsModal() {
+    bool tempActivas = _alertasActivas;
+    double tempRadio = _radioAlertaMetros;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (modalContext, setModalState) {
+            return Padding(
+              padding: const EdgeInsets.all(20.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Ajustes de Alertas de Proximidad',
+                        style: GoogleFonts.poppins(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 20),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      'Recibir aviso al teléfono',
+                      style: GoogleFonts.poppins(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      'Sonido y notificación en la barra superior cuando el camión esté cerca.',
+                      style: GoogleFonts.poppins(fontSize: 11.5, color: AppColors.textSecondary),
+                    ),
+                    activeThumbColor: AppColors.primary,
+                    value: tempActivas,
+                    onChanged: (val) {
+                      setModalState(() => tempActivas = val);
+                    },
+                  ),
+                  const Divider(height: 20),
+                  Text(
+                    'Distancia de aviso anticipado:',
+                    style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      {'m': 300.0, 'label': '300 m (~3 min)'},
+                      {'m': 500.0, 'label': '500 m (~5 min)'},
+                      {'m': 1000.0, 'label': '1.0 km (~10 min)'},
+                      {'m': 2000.0, 'label': '2.0 km (~18 min)'},
+                    ].map((opt) {
+                      final m = opt['m'] as double;
+                      final isSelected = tempRadio == m;
+                      return ChoiceChip(
+                        label: Text(opt['label'] as String,
+                            style: GoogleFonts.poppins(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                        selected: isSelected,
+                        selectedColor: AppColors.accent,
+                        labelStyle: TextStyle(color: isSelected ? AppColors.accentText : AppColors.textSecondary),
+                        onSelected: (val) {
+                          if (val) setModalState(() => tempRadio = m);
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: ElevatedButton(
+                      onPressed: () {
+                        _saveAlertSettings(tempActivas, tempRadio);
+                        Navigator.of(ctx).pop();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Configuración de alertas guardada', style: GoogleFonts.poppins()),
+                            backgroundColor: AppColors.primary,
+                          ),
+                        );
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: Text('Guardar Preferencias', style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
   void _showTruckDetails(ActiveTruck truck) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppTheme.cardBg,
+      backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) {
         return Padding(
@@ -456,74 +424,284 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(8),
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: AppTheme.principal.withValues(alpha: 0.15),
+                      color: AppColors.secondaryLight,
                       shape: BoxShape.circle,
                     ),
-                    child: const Icon(Icons.local_shipping, color: AppTheme.principal, size: 28),
+                    child: const Icon(Icons.local_shipping_rounded, color: AppColors.primaryDark, size: 28),
                   ),
-                  const SizedBox(width: 12),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Unidad ${truck.vehiculoPlaca}',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.titulos,
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Unidad ${truck.vehiculoPlaca}',
+                          style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.bold, color: AppColors.title),
                         ),
-                      ),
-                      Text(
-                        truck.vehiculoModelo.isNotEmpty ? truck.vehiculoModelo : 'Camión Recolector',
-                        style: const TextStyle(color: AppTheme.subtitulos),
-                      ),
-                    ],
+                        Text(
+                          truck.vehiculoModelo.isNotEmpty ? truck.vehiculoModelo : 'Camión Recolector Compactador',
+                          style: GoogleFonts.poppins(fontSize: 12, color: AppColors.subtitle),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
-              const Divider(height: 24, color: AppTheme.cardBorder),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.location_on_outlined, color: AppTheme.principal),
-                title: const Text('Zona de cobertura', style: TextStyle(color: AppTheme.subtitulos, fontSize: 13)),
-                subtitle: Text(
-                  truck.zonaNombre,
-                  style: const TextStyle(color: AppTheme.titulos, fontWeight: FontWeight.bold),
-                ),
-              ),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.schedule, color: AppTheme.principal),
-                title: const Text('Turno actual', style: TextStyle(color: AppTheme.subtitulos, fontSize: 13)),
-                subtitle: Text(
-                  truck.turno,
-                  style: const TextStyle(color: AppTheme.titulos, fontWeight: FontWeight.bold),
-                ),
-              ),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.speed, color: AppTheme.principal),
-                title: const Text('Velocidad aproximada', style: TextStyle(color: AppTheme.subtitulos, fontSize: 13)),
-                subtitle: Text(
-                  '${truck.velocidadKmh.toStringAsFixed(1)} km/h',
-                  style: const TextStyle(color: AppTheme.titulos, fontWeight: FontWeight.bold),
-                ),
-              ),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.update, color: AppTheme.subtitulos),
-                title: const Text('Última señal GPS', style: TextStyle(color: AppTheme.subtitulos, fontSize: 13)),
-                subtitle: Text(
-                  truck.actualizadaEn,
-                  style: const TextStyle(color: AppTheme.titulos, fontWeight: FontWeight.bold),
-                ),
-              ),
+              const Divider(height: 24, color: AppColors.border),
+              _buildDetailRow(Icons.location_on_outlined, 'Sector de Cobertura', truck.zonaNombre),
+              _buildDetailRow(Icons.schedule_rounded, 'Turno de Operación', truck.turno),
+              _buildDetailRow(Icons.speed_rounded, 'Velocidad Promedio', '${truck.velocidadKmh.toStringAsFixed(1)} km/h'),
+              _buildDetailRow(Icons.update_rounded, 'Última Señal GPS', truck.actualizadaEn),
+              if (truck.conductorNombre.isNotEmpty)
+                _buildDetailRow(Icons.airline_seat_recline_normal_rounded, 'Conductor a Cargo', truck.conductorNombre),
             ],
           ),
         );
       },
+    );
+  }
+
+  Widget _buildDetailRow(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4.0),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: AppColors.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(label, style: GoogleFonts.poppins(fontSize: 12, color: AppColors.subtitle)),
+          ),
+          Text(
+            value,
+            style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppColors.title),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator(color: AppColors.primary));
+    }
+
+    final user = SessionStorage.user;
+    final userAddress = user?['direccion']?.toString() ?? 'Chiclayo Centro';
+    final nearestDist = _calculateDistanceToNearestTruck();
+    final isWithinAlertRange = nearestDist != null && nearestDist <= _radioAlertaMetros;
+
+    return Scaffold(
+      body: Stack(
+        children: [
+          // 1. Google Maps Nativo
+          GoogleMap(
+            initialCameraPosition: CameraPosition(
+              target: _mapCenter,
+              zoom: 14.5,
+            ),
+            onMapCreated: (ctrl) => _googleMapController = ctrl,
+            myLocationEnabled: _hasLocationPermission,
+            myLocationButtonEnabled: false,
+            compassEnabled: true,
+            zoomControlsEnabled: false,
+            polygons: _polygons,
+            polylines: _polylines,
+            markers: _markers,
+          ),
+
+          // 2. Banner de Cabecera: Sector Asignado y Domicilio
+          Positioned(
+            top: 12,
+            left: 16,
+            right: 16,
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.secondaryBorder, width: 1.2),
+                boxShadow: AppStyles.cardShadow,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: AppColors.secondaryLight,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Icons.home_work_rounded, color: AppColors.primaryDark, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Sector: ${_assignedZone?.nombre ?? "Mi Zona"}',
+                          style: GoogleFonts.poppins(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13.5,
+                            color: AppColors.title,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          userAddress,
+                          style: GoogleFonts.poppins(fontSize: 11.5, color: AppColors.subtitle),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Ajustes de Alertas de Proximidad',
+                    icon: Icon(
+                      _alertasActivas ? Icons.notifications_active_rounded : Icons.notifications_off_outlined,
+                      color: _alertasActivas ? AppColors.primary : AppColors.subtitle,
+                      size: 22,
+                    ),
+                    onPressed: _showSettingsModal,
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // 3. Banner de Alerta de Proximidad (Si el camión está cerca)
+          if (isWithinAlertRange)
+            Positioned(
+              top: 80,
+              left: 16,
+              right: 16,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF3C7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFF59E0B)),
+                  boxShadow: AppStyles.cardShadow,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, color: Color(0xFFB45309), size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '¡Camión a ${nearestDist < 1000 ? "${nearestDist.round()} m" : "${(nearestDist / 1000).toStringAsFixed(1)} km"}! Prepara tus residuos.',
+                        style: GoogleFonts.poppins(
+                          fontWeight: FontWeight.bold,
+                          color: const Color(0xFF78350F),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          // 4. Tarjeta Inferior de Estado del Recorrido
+          Positioned(
+            bottom: 16,
+            left: 16,
+            right: 16,
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.border),
+                boxShadow: AppStyles.cardShadow,
+              ),
+              padding: const EdgeInsets.all(14),
+              child: _activeTrucks.isEmpty
+                  ? Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: AppColors.secondaryLight,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.info_outline_rounded, color: AppColors.primaryDark, size: 20),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Sin recojo en curso para tu sector',
+                                style: GoogleFonts.poppins(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                  color: AppColors.title,
+                                ),
+                              ),
+                              Text(
+                                _scheduleSubtitle,
+                                style: GoogleFonts.poppins(fontSize: 11.5, color: AppColors.subtitle),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(9),
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFDCFCE7),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.local_shipping_rounded, color: Color(0xFF166534), size: 22),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Camión en ruta: ${_activeTrucks.first.vehiculoPlaca}',
+                                style: GoogleFonts.poppins(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13.5,
+                                  color: AppColors.title,
+                                ),
+                              ),
+                              Text(
+                                nearestDist != null
+                                    ? 'A ${nearestDist < 1000 ? "${nearestDist.round()} m" : "${(nearestDist / 1000).toStringAsFixed(1)} km"} de tu domicilio'
+                                    : 'Recorriendo tu sector en vivo',
+                                style: GoogleFonts.poppins(fontSize: 11.5, color: AppColors.subtitle),
+                              ),
+                            ],
+                          ),
+                        ),
+                        FilledButton(
+                          onPressed: () => _showTruckDetails(_activeTrucks.first),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          child: Text(
+                            'Detalles',
+                            style: GoogleFonts.poppins(fontSize: 11.5, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

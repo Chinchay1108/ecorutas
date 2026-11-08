@@ -1,7 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../../../core/network/api_client.dart';
-import '../../../core/theme/app_theme.dart';
+import '../../../core/storage/session_storage.dart';
+import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_styles.dart';
+import '../../../core/theme/app_typography.dart';
+import '../../../core/widgets/eco_button.dart';
+import '../../../core/widgets/eco_header_wave.dart';
+import '../../../core/widgets/eco_pill_selector.dart';
+import '../../../data/models/shift_model.dart';
 import '../../../data/services/auth_service.dart';
+import '../../../data/services/citizen_service.dart';
 import '../../citizen/presentation/citizen_shell_screen.dart';
 
 class RegisterCitizenScreen extends StatefulWidget {
@@ -24,6 +33,35 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
   bool _obscurePassword = true;
   bool _isLoading = false;
   String? _errorMessage;
+
+  List<ShiftZone> _availableZones = [];
+  int? _selectedZoneId;
+  bool _isLoadingZones = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadZones();
+  }
+
+  Future<void> _loadZones() async {
+    try {
+      final zones = await CitizenService.getZones();
+      if (mounted) {
+        setState(() {
+          _availableZones = zones;
+          _isLoadingZones = false;
+          if (zones.isNotEmpty) {
+            _selectedZoneId = zones.first.id;
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isLoadingZones = false);
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -54,12 +92,24 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
         password: _passwordController.text,
         telefono: _telefonoController.text,
         direccion: _direccionController.text,
+        zonaId: _selectedZoneId,
       );
+
+      if (_selectedZoneId != null && _availableZones.isNotEmpty) {
+        final zone = _availableZones.firstWhere(
+          (z) => z.id == _selectedZoneId,
+          orElse: () => _availableZones.first,
+        );
+        await SessionStorage.updateUserZone(
+          zonaId: zone.id,
+          zonaNombre: zone.nombre,
+        );
+      }
 
       if (!mounted) return;
 
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const CitizenShellScreen()),
+        MaterialPageRoute(builder: (_) => CitizenShellScreen(initialZoneId: _selectedZoneId)),
         (route) => false,
       );
     } on ApiException catch (e) {
@@ -81,167 +131,283 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Registro de Ciudadano'),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 16.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      backgroundColor: AppColors.background,
+      body: SingleChildScrollView(
+        child: Column(
+          children: [
+            // Cabecera curva con botón de retorno
+            Stack(
               children: [
-                Text(
-                  'Crea tu cuenta ciudadana para consultar rutas, horarios y seguir en vivo el camión recolector.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                const EcoHeaderWave(height: 220),
+                Positioned(
+                  top: 40,
+                  left: 12,
+                  child: IconButton(
+                    icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 20),
+                    onPressed: () => Navigator.of(context).pop(),
                   ),
-                ),
-                const SizedBox(height: 20),
-
-                if (_errorMessage != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      _errorMessage!,
-                      style: TextStyle(color: theme.colorScheme.onErrorContainer),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-
-                TextFormField(
-                  controller: _dniController,
-                  decoration: const InputDecoration(
-                    labelText: 'DNI (8 dígitos)',
-                    prefixIcon: Icon(Icons.badge_outlined),
-                    border: OutlineInputBorder(),
-                  ),
-                  keyboardType: TextInputType.number,
-                  maxLength: 8,
-                  validator: (v) {
-                    if (v == null || v.trim().length != 8) {
-                      return 'El DNI debe tener exactamente 8 dígitos';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 12),
-
-                TextFormField(
-                  controller: _nombresController,
-                  decoration: const InputDecoration(
-                    labelText: 'Nombres',
-                    prefixIcon: Icon(Icons.person_outline),
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Ingrese sus nombres' : null,
-                ),
-                const SizedBox(height: 16),
-
-                TextFormField(
-                  controller: _apellidosController,
-                  decoration: const InputDecoration(
-                    labelText: 'Apellidos',
-                    prefixIcon: Icon(Icons.person_outline),
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Ingrese sus apellidos' : null,
-                ),
-                const SizedBox(height: 16),
-
-                TextFormField(
-                  controller: _emailController,
-                  decoration: const InputDecoration(
-                    labelText: 'Correo electrónico',
-                    prefixIcon: Icon(Icons.email_outlined),
-                    border: OutlineInputBorder(),
-                  ),
-                  keyboardType: TextInputType.emailAddress,
-                  validator: (v) {
-                    if (v == null || !v.contains('@')) {
-                      return 'Ingrese un correo electrónico válido';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                TextFormField(
-                  controller: _passwordController,
-                  decoration: InputDecoration(
-                    labelText: 'Contraseña (mínimo 6 caracteres)',
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        _obscurePassword ? Icons.visibility_off : Icons.visibility,
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _obscurePassword = !_obscurePassword;
-                        });
-                      },
-                    ),
-                  ),
-                  obscureText: _obscurePassword,
-                  validator: (v) => (v == null || v.length < 6)
-                      ? 'La contraseña debe tener al menos 6 caracteres'
-                      : null,
-                ),
-                const SizedBox(height: 16),
-
-                TextFormField(
-                  controller: _telefonoController,
-                  decoration: const InputDecoration(
-                    labelText: 'Teléfono / Celular (Opcional)',
-                    prefixIcon: Icon(Icons.phone_outlined),
-                    border: OutlineInputBorder(),
-                  ),
-                  keyboardType: TextInputType.phone,
-                ),
-                const SizedBox(height: 16),
-
-                TextFormField(
-                  controller: _direccionController,
-                  decoration: const InputDecoration(
-                    labelText: 'Dirección de residencia (Opcional)',
-                    prefixIcon: Icon(Icons.home_outlined),
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 24),
-
-                FilledButton(
-                  onPressed: _isLoading ? null : _handleRegister,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.principal,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: _isLoading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Text(
-                          'Crear Cuenta Ciudadana',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
                 ),
               ],
             ),
-          ),
+
+            // Contenedor del Formulario
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Selector tipo píldora
+                    EcoPillSelector(
+                      options: const ['Iniciar sesión', 'Crear cuenta'],
+                      selectedIndex: 1,
+                      onSelect: (index) {
+                        if (index == 0) {
+                          Navigator.of(context).pop();
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Título y Bajada
+                    Text('Registro de Ciudadano', style: AppTypography.h2),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Crea tu cuenta para consultar rutas, horarios y seguir en vivo el camión recolector.',
+                      style: AppTypography.bodyMedium,
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Error Banner
+                    if (_errorMessage != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.errorLight,
+                          borderRadius: AppStyles.borderMedium,
+                          border: Border.all(color: AppColors.errorBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline, color: AppColors.error, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                style: GoogleFonts.poppins(
+                                  color: AppColors.error,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
+                    // DNI
+                    Text('DNI (8 DÍGITOS)', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _dniController,
+                      style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                      decoration: AppStyles.inputDecoration(
+                        hintText: 'Ej. 72345678',
+                        prefixIcon: const Icon(Icons.badge_outlined, color: AppColors.textMuted, size: 20),
+                      ),
+                      keyboardType: TextInputType.number,
+                      maxLength: 8,
+                      validator: (v) {
+                        if (v == null || v.trim().length != 8) {
+                          return 'El DNI debe tener exactamente 8 dígitos';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Nombres
+                    Text('NOMBRES', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _nombresController,
+                      style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                      decoration: AppStyles.inputDecoration(
+                        hintText: 'Ingresa tus nombres',
+                        prefixIcon: const Icon(Icons.person_outline, color: AppColors.textMuted, size: 20),
+                      ),
+                      textCapitalization: TextCapitalization.words,
+                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Ingrese sus nombres' : null,
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Apellidos
+                    Text('APELLIDOS', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _apellidosController,
+                      style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                      decoration: AppStyles.inputDecoration(
+                        hintText: 'Ingresa tus apellidos',
+                        prefixIcon: const Icon(Icons.person_outline, color: AppColors.textMuted, size: 20),
+                      ),
+                      textCapitalization: TextCapitalization.words,
+                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Ingrese sus apellidos' : null,
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Correo
+                    Text('CORREO ELECTRÓNICO', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _emailController,
+                      style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                      decoration: AppStyles.inputDecoration(
+                        hintText: 'nombre@correo.com',
+                        prefixIcon: const Icon(Icons.email_outlined, color: AppColors.textMuted, size: 20),
+                      ),
+                      keyboardType: TextInputType.emailAddress,
+                      validator: (v) {
+                        if (v == null || !v.contains('@')) {
+                          return 'Ingrese un correo electrónico válido';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Contraseña
+                    Text('CONTRASEÑA (MÍNIMO 6 CARACTERES)', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _passwordController,
+                      style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                      decoration: AppStyles.inputDecoration(
+                        hintText: '••••••••',
+                        prefixIcon: const Icon(Icons.lock_outline, color: AppColors.textMuted, size: 20),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            _obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                            color: AppColors.textMuted,
+                            size: 20,
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              _obscurePassword = !_obscurePassword;
+                            });
+                          },
+                        ),
+                      ),
+                      obscureText: _obscurePassword,
+                      validator: (v) => (v == null || v.length < 6)
+                          ? 'La contraseña debe tener al menos 6 caracteres'
+                          : null,
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Teléfono
+                    Text('TELÉFONO / CELULAR (OPCIONAL)', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _telefonoController,
+                      style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                      decoration: AppStyles.inputDecoration(
+                        hintText: '987 654 321',
+                        prefixIcon: const Icon(Icons.phone_outlined, color: AppColors.textMuted, size: 20),
+                      ),
+                      keyboardType: TextInputType.phone,
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Dirección
+                    Text('DIRECCIÓN DE RESIDENCIA (OPCIONAL)', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _direccionController,
+                      style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                      decoration: AppStyles.inputDecoration(
+                        hintText: 'Av. o Calle, Nro / Urb',
+                        prefixIcon: const Icon(Icons.home_outlined, color: AppColors.textMuted, size: 20),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Selector de Zona / Sector Municipal
+                    Text('SECTOR / ZONA DE COBERTURA', style: AppTypography.labelUppercase),
+                    const SizedBox(height: 6),
+                    _isLoadingZones
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 12.0),
+                            child: Center(
+                              child: SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+                              ),
+                            ),
+                          )
+                        : DropdownButtonFormField<int>(
+                            value: _selectedZoneId,
+                            decoration: AppStyles.inputDecoration(
+                              hintText: 'Selecciona tu sector',
+                              prefixIcon: const Icon(Icons.location_city_outlined, color: AppColors.textMuted, size: 20),
+                            ),
+                            style: GoogleFonts.poppins(fontSize: 14, color: AppColors.textPrimary),
+                            items: _availableZones.map((z) {
+                              return DropdownMenuItem<int>(
+                                value: z.id,
+                                child: Text('${z.codigo} - ${z.nombre}'),
+                              );
+                            }).toList(),
+                            onChanged: (val) {
+                              setState(() => _selectedZoneId = val);
+                            },
+                            validator: (val) => val == null ? 'Seleccione su sector de recojo' : null,
+                          ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.info_outline, color: Color(0xFF16A34A), size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Si resides fuera del área directa de recojo municipal (ej. Tumán u otras localidades), puedes elegir el sector municipal de tu interés para consultar horarios y monitorear los camiones.',
+                              style: GoogleFonts.poppins(
+                                fontSize: 11.5,
+                                color: const Color(0xFF166534),
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 26),
+
+                    // Botón Crear Cuenta
+                    EcoButton(
+                      text: 'Crear Cuenta Ciudadana',
+                      isLoading: _isLoading,
+                      onPressed: _handleRegister,
+                    ),
+                    const SizedBox(height: 32),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
