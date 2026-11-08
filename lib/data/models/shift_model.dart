@@ -131,6 +131,18 @@ class ShiftAssignment {
     this.zona,
   });
 
+  bool get todaCuadrillaPresente {
+    if (!entradaMarcada) return false;
+    if (ayudantes.isNotEmpty) {
+      for (final a in ayudantes) {
+        if (a['asistencia_marcada'] == false) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   factory ShiftAssignment.fromJson(Map<String, dynamic> json) {
     final hasSched = json['tiene_programacion'] as bool? ?? false;
     if (!hasSched) {

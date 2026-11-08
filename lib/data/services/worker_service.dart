@@ -1,9 +1,16 @@
+import 'package:flutter/foundation.dart';
 import '../../core/config/api_config.dart';
 import '../../core/network/api_client.dart';
 import '../models/attendance_model.dart';
 import '../models/shift_model.dart';
 
 class WorkerService {
+  // Estado reactivo global del turno: 'Pendiente', 'En Curso', 'Finalizado'
+  static final ValueNotifier<String> shiftStatusNotifier = ValueNotifier<String>('Pendiente');
+
+  // Estado reactivo de si la cuadrilla completa ha marcado asistencia
+  static final ValueNotifier<bool> crewAttendanceReadyNotifier = ValueNotifier<bool>(true);
+
   static Future<AttendanceStatus> getAttendanceToday() async {
     final response = await ApiClient.get(ApiConfig.workerAttendanceToday);
     return AttendanceStatus.fromJson(response);
@@ -21,14 +28,21 @@ class WorkerService {
 
   static Future<ShiftAssignment> getShiftToday() async {
     final response = await ApiClient.get(ApiConfig.workerShiftToday);
-    return ShiftAssignment.fromJson(response);
+    final shift = ShiftAssignment.fromJson(response);
+    shiftStatusNotifier.value = shift.estadoTurnoPersonal;
+    crewAttendanceReadyNotifier.value = shift.todaCuadrillaPresente;
+    return shift;
   }
 
   static Future<Map<String, dynamic>> startShift() async {
-    return await ApiClient.post(ApiConfig.workerStartShift);
+    final res = await ApiClient.post(ApiConfig.workerStartShift);
+    shiftStatusNotifier.value = 'En Curso';
+    return res;
   }
 
   static Future<Map<String, dynamic>> finishShift() async {
-    return await ApiClient.post(ApiConfig.workerFinishShift);
+    final res = await ApiClient.post(ApiConfig.workerFinishShift);
+    shiftStatusNotifier.value = 'Finalizado';
+    return res;
   }
 }

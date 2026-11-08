@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'core/constants/app_constants.dart';
+import 'core/services/notification_service.dart';
 import 'core/storage/session_storage.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/presentation/login_screen.dart';
@@ -9,6 +10,7 @@ import 'features/worker/presentation/worker_shell_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SessionStorage.init();
+  await NotificationService.init();
 
   runApp(const EcoRutasApp());
 }
