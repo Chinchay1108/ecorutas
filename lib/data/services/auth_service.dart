@@ -1,5 +1,6 @@
 import '../../core/config/api_config.dart';
 import '../../core/network/api_client.dart';
+import '../../core/services/notification_service.dart';
 import '../../core/storage/session_storage.dart';
 import '../models/auth_user.dart';
 
@@ -23,6 +24,9 @@ class AuthService {
       accountType: authResp.accountType,
       user: authResp.user.toJson(),
     );
+
+    // Registrar token para notificaciones push en el sector asignado
+    NotificationService.registerFcmToken(zonaId: authResp.user.zonaId);
 
     return authResp;
   }
@@ -60,6 +64,9 @@ class AuthService {
       accountType: authResp.accountType,
       user: authResp.user.toJson(),
     );
+
+    // Registrar token para notificaciones push en el sector asignado
+    NotificationService.registerFcmToken(zonaId: authResp.user.zonaId ?? zonaId);
 
     return authResp;
   }

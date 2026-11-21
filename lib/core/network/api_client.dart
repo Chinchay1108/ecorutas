@@ -80,6 +80,36 @@ class ApiClient {
     }
   }
 
+  static Future<Map<String, dynamic>> postMultipart(
+    String url, {
+    Map<String, String>? fields,
+    String? fileField,
+    File? file,
+  }) async {
+    try {
+      final request = http.MultipartRequest('POST', Uri.parse(url));
+      final headers = _buildHeaders();
+      headers.remove('Content-Type');
+      request.headers.addAll(headers);
+
+      if (fields != null) {
+        request.fields.addAll(fields);
+      }
+
+      if (file != null && fileField != null && await file.exists()) {
+        request.files.add(await http.MultipartFile.fromPath(fileField, file.path));
+      }
+
+      final streamed = await request.send().timeout(const Duration(seconds: ApiConfig.connectTimeoutSeconds));
+      final response = await http.Response.fromStream(streamed);
+      return _processResponse(response);
+    } on SocketException {
+      throw ApiException('No se pudo conectar al servidor. Verifique su conexion de red.');
+    } on http.ClientException catch (e) {
+      throw ApiException('Error de cliente HTTP: ${e.message}');
+    }
+  }
+
   static Map<String, dynamic> _processResponse(http.Response response) {
     Map<String, dynamic> data = {};
     if (response.body.isNotEmpty) {

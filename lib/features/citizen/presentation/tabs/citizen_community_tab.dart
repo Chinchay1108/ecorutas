@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import '../../../../core/config/api_config.dart';
+import '../../../../core/network/api_client.dart';
 import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
@@ -28,6 +30,26 @@ class CommunityPost {
     this.likes = 0,
     this.isLiked = false,
   });
+
+  factory CommunityPost.fromJson(Map<String, dynamic> json) {
+    final tag = json['tag']?.toString() ?? 'Comentario';
+    Color tColor = AppColors.primary;
+    if (tag == 'Punto Crítico') tColor = const Color(0xFFDC2626);
+    if (tag == 'Aviso Vecinal') tColor = const Color(0xFFD97706);
+    if (tag == 'Felicitación') tColor = const Color(0xFF16A34A);
+
+    return CommunityPost(
+      id: json['id'] is int ? json['id'] : int.tryParse(json['id'].toString()) ?? 0,
+      author: json['author']?.toString() ?? 'Vecino EcoRutas',
+      text: json['text']?.toString() ?? '',
+      time: json['time']?.toString() ?? 'Hace un momento',
+      tag: tag,
+      tagColor: tColor,
+      photoPath: json['photo_url']?.toString() ?? json['photoPath']?.toString(),
+      likes: json['likes'] is int ? json['likes'] : int.tryParse(json['likes']?.toString() ?? '0') ?? 0,
+      isLiked: false,
+    );
+  }
 }
 
 class CitizenCommunityTab extends StatefulWidget {
@@ -42,9 +64,39 @@ class CitizenCommunityTab extends StatefulWidget {
 class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
   String _selectedFilter = 'Todos'; // 'Todos', 'Puntos Críticos', 'Avisos'
   final ImagePicker _picker = ImagePicker();
+  bool _isLoading = false;
 
-  // Publicaciones de la comunidad (inicia vacía en producción)
+  // Publicaciones de la comunidad
   final List<CommunityPost> _posts = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchPosts();
+  }
+
+  Future<void> _fetchPosts() async {
+    setState(() => _isLoading = true);
+    try {
+      final response = await ApiClient.get(ApiConfig.citizenCommunity);
+      if (response['success'] == true && response['data'] is List) {
+        final list = (response['data'] as List)
+            .map((item) => CommunityPost.fromJson(item as Map<String, dynamic>))
+            .toList();
+
+        if (mounted) {
+          setState(() {
+            _posts.clear();
+            _posts.addAll(list);
+          });
+        }
+      }
+    } catch (_) {
+      // Si falla la red, se mantiene el estado local
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   List<CommunityPost> get _filteredPosts {
     if (_selectedFilter == 'Puntos Críticos') {
@@ -60,6 +112,7 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
     final textController = TextEditingController();
     String selectedTag = 'Comentario';
     File? selectedPhoto;
+    bool isSubmitting = false;
 
     showModalBottomSheet(
       context: context,
@@ -160,7 +213,7 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
                               child: Container(
                                 padding: const EdgeInsets.all(4),
                                 decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
-                                child: const Icon(Icons.close, color: Colors.white, size: 16),
+                                child: const Icon(Icons.close, size: 16, color: Colors.white),
                               ),
                             ),
                           ),
@@ -169,20 +222,19 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
                     else
                       OutlinedButton.icon(
                         onPressed: () async {
-                          final XFile? img = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 75);
+                          final img = await _picker.pickImage(source: ImageSource.camera, maxWidth: 1024, maxHeight: 1024, imageQuality: 80);
                           if (img != null) {
                             setModalState(() => selectedPhoto = File(img.path));
                           }
                         },
-                        icon: const Icon(Icons.add_a_photo_outlined, size: 18),
-                        label: Text('Adjuntar foto opcional', style: GoogleFonts.poppins(fontSize: 12)),
+                        icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                        label: Text('Adjuntar foto del lugar', style: GoogleFonts.poppins(fontSize: 12.5)),
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.primaryDark,
-                          side: const BorderSide(color: AppColors.border),
+                          foregroundColor: AppColors.primary,
+                          side: const BorderSide(color: AppColors.primary),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                         ),
                       ),
-
                     const SizedBox(height: 18),
 
                     // Botón Publicar
@@ -190,47 +242,95 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
                       width: double.infinity,
                       height: 46,
                       child: ElevatedButton(
-                        onPressed: () {
-                          if (textController.text.trim().isEmpty) return;
-                          final userName = SessionStorage.user?['nombre_completo']?.toString() ?? 'Vecino EcoRutas';
+                        onPressed: isSubmitting
+                            ? null
+                            : () async {
+                                final text = textController.text.trim();
+                                if (text.isEmpty) return;
 
-                          Color tColor = AppColors.primary;
-                          if (selectedTag == 'Punto Crítico') tColor = const Color(0xFFDC2626);
-                          if (selectedTag == 'Aviso Vecinal') tColor = const Color(0xFFD97706);
-                          if (selectedTag == 'Felicitación') tColor = const Color(0xFF16A34A);
+                                setModalState(() => isSubmitting = true);
 
-                          setState(() {
-                            _posts.insert(
-                              0,
-                              CommunityPost(
-                                id: DateTime.now().millisecondsSinceEpoch,
-                                author: userName,
-                                text: textController.text.trim(),
-                                time: 'Hace un momento',
-                                tag: selectedTag,
-                                tagColor: tColor,
-                                photoPath: selectedPhoto?.path,
-                              ),
-                            );
-                          });
+                                final userName = SessionStorage.user?['nombre_completo']?.toString() ??
+                                    '${SessionStorage.user?['nombres'] ?? 'Vecino'} ${SessionStorage.user?['apellidos'] ?? 'EcoRutas'}'.trim();
 
-                          Navigator.of(ctx).pop();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Publicación compartida con los vecinos', style: GoogleFonts.poppins()),
-                              backgroundColor: AppColors.primary,
-                            ),
-                          );
-                        },
+                                Color tColor = AppColors.primary;
+                                if (selectedTag == 'Punto Crítico') tColor = const Color(0xFFDC2626);
+                                if (selectedTag == 'Aviso Vecinal') tColor = const Color(0xFFD97706);
+                                if (selectedTag == 'Felicitación') tColor = const Color(0xFF16A34A);
+
+                                CommunityPost newPost = CommunityPost(
+                                  id: DateTime.now().millisecondsSinceEpoch,
+                                  author: userName,
+                                  text: text,
+                                  time: 'Hace un momento',
+                                  tag: selectedTag,
+                                  tagColor: tColor,
+                                  photoPath: selectedPhoto?.path,
+                                );
+
+                                // Sincronizar con API
+                                try {
+                                  if (selectedPhoto != null && await selectedPhoto!.exists()) {
+                                    final res = await ApiClient.postMultipart(
+                                      ApiConfig.citizenCommunity,
+                                      fields: {
+                                        'contenido': text,
+                                        'tipo': selectedTag,
+                                        'autor_nombre': userName,
+                                      },
+                                      fileField: 'foto',
+                                      file: selectedPhoto,
+                                    );
+                                    if (res['data'] is Map<String, dynamic>) {
+                                      newPost = CommunityPost.fromJson(res['data'] as Map<String, dynamic>);
+                                    }
+                                  } else {
+                                    final res = await ApiClient.post(
+                                      ApiConfig.citizenCommunity,
+                                      body: {
+                                        'contenido': text,
+                                        'tipo': selectedTag,
+                                        'autor_nombre': userName,
+                                      },
+                                    );
+                                    if (res['data'] is Map<String, dynamic>) {
+                                      newPost = CommunityPost.fromJson(res['data'] as Map<String, dynamic>);
+                                    }
+                                  }
+                                } catch (_) {
+                                  // Continúa localmente ante desconexión
+                                }
+
+                                if (mounted) {
+                                  setState(() {
+                                    _posts.insert(0, newPost);
+                                  });
+                                }
+
+                                if (dialogContext.mounted) {
+                                  Navigator.of(ctx).pop();
+                                }
+
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Publicación compartida con los vecinos', style: GoogleFonts.poppins()),
+                                      backgroundColor: AppColors.primary,
+                                    ),
+                                  );
+                                }
+                              },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.primary,
                           foregroundColor: Colors.white,
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
-                        child: Text(
-                          'Publicar en mi sector',
-                          style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.bold),
-                        ),
+                        child: isSubmitting
+                            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                            : Text(
+                                'Publicar en mi sector',
+                                style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.bold),
+                              ),
                       ),
                     ),
                   ],
@@ -249,290 +349,315 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: Column(
-        children: [
-          // Banner de Cabecera de Comunidad
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              border: Border(bottom: BorderSide(color: AppColors.border)),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Comunidad de Vecinos',
-                        style: GoogleFonts.poppins(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.textPrimary,
+      body: RefreshIndicator(
+        onRefresh: _fetchPosts,
+        color: AppColors.primary,
+        child: Column(
+          children: [
+            // Banner de Cabecera de Comunidad
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(bottom: BorderSide(color: AppColors.border)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Comunidad de Vecinos',
+                          style: GoogleFonts.poppins(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
-                      ),
-                      Text(
-                        'Sector: $zone',
-                        style: GoogleFonts.poppins(
-                          fontSize: 12,
-                          color: AppColors.primaryDark,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                ElevatedButton.icon(
-                  onPressed: _openCreatePostDialog,
-                  icon: const Icon(Icons.edit_note_rounded, size: 18),
-                  label: Text('Aportar', style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.bold)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Filtros tipo Chip
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: ['Todos', 'Puntos Críticos', 'Avisos'].map((f) {
-                final isSel = _selectedFilter == f;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8.0),
-                  child: FilterChip(
-                    label: Text(f, style: GoogleFonts.poppins(fontSize: 11.5, fontWeight: FontWeight.w600)),
-                    selected: isSel,
-                    selectedColor: AppColors.accent,
-                    labelStyle: TextStyle(color: isSel ? AppColors.accentText : AppColors.textSecondary),
-                    onSelected: (_) => setState(() => _selectedFilter = f),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-
-          // Listado de Publicaciones o Estado Vacío
-          Expanded(
-            child: _filteredPosts.isEmpty
-                ? Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(32.0),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(22),
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFDCFCE7),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.forum_outlined, size: 48, color: Color(0xFF166534)),
-                          ),
-                          const SizedBox(height: 18),
-                          Text(
-                            'Sin comentarios en tu comunidad aún',
-                            textAlign: TextAlign.center,
-                            style: GoogleFonts.poppins(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Comparte novedades con tus vecinos, reporta puntos críticos o envía avisos sobre el servicio de limpieza pública en $zone.',
-                            textAlign: TextAlign.center,
-                            style: GoogleFonts.poppins(
-                              fontSize: 13,
-                              color: AppColors.textSecondary,
-                              height: 1.4,
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          ElevatedButton.icon(
-                            onPressed: _openCreatePostDialog,
-                            icon: const Icon(Icons.edit_note_rounded, size: 20),
-                            label: Text(
-                              'Crear primera publicación',
-                              style: GoogleFonts.poppins(fontWeight: FontWeight.bold),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    itemCount: _filteredPosts.length,
-                    separatorBuilder: (context, index) => const SizedBox(height: 12),
-                    itemBuilder: (context, index) {
-                final post = _filteredPosts[index];
-                return Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.border),
-                    boxShadow: AppStyles.cardShadow,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Autor + Tiempo + Tag
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 15,
-                                backgroundColor: AppColors.secondaryLight,
-                                child: Text(
-                                  post.author.isNotEmpty ? post.author[0].toUpperCase() : 'V',
-                                  style: GoogleFonts.poppins(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: AppColors.primaryDark,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    post.author,
-                                    style: GoogleFonts.poppins(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.bold,
-                                      color: AppColors.textPrimary,
-                                    ),
-                                  ),
-                                  Text(
-                                    post.time,
-                                    style: GoogleFonts.poppins(
-                                      fontSize: 11,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: post.tagColor.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              post.tag,
-                              style: GoogleFonts.poppins(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
-                                color: post.tagColor,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 10),
-
-                      // Texto
-                      Text(
-                        post.text,
-                        style: GoogleFonts.poppins(
-                          fontSize: 12.5,
-                          color: AppColors.textPrimary,
-                          height: 1.4,
-                        ),
-                      ),
-
-                      // Foto si existe
-                      if (post.photoPath != null) ...[
-                        const SizedBox(height: 10),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Image.file(
-                            File(post.photoPath!),
-                            height: 160,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
+                        Text(
+                          'Sector: $zone',
+                          style: GoogleFonts.poppins(
+                            fontSize: 12,
+                            color: AppColors.primaryDark,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: _openCreatePostDialog,
+                    icon: const Icon(Icons.edit_note_rounded, size: 18),
+                    label: Text('Aportar', style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.bold)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
 
-                      const SizedBox(height: 10),
-                      const Divider(height: 1, color: AppColors.border),
-                      const SizedBox(height: 6),
+            // Filtros tipo Chip
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: ['Todos', 'Puntos Críticos', 'Avisos'].map((f) {
+                  final isSel = _selectedFilter == f;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8.0),
+                    child: FilterChip(
+                      label: Text(f, style: GoogleFonts.poppins(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                      selected: isSel,
+                      selectedColor: AppColors.accent,
+                      labelStyle: TextStyle(color: isSel ? AppColors.accentText : AppColors.textSecondary),
+                      onSelected: (_) => setState(() => _selectedFilter = f),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
 
-                      // Botón de Apoyo / Like
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          InkWell(
-                            onTap: () {
-                              setState(() {
-                                post.isLiked = !post.isLiked;
-                                post.likes += post.isLiked ? 1 : -1;
-                              });
-                            },
-                            borderRadius: BorderRadius.circular(8),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    post.isLiked ? Icons.thumb_up_alt : Icons.thumb_up_alt_outlined,
-                                    size: 16,
-                                    color: post.isLiked ? AppColors.primary : AppColors.textSecondary,
+            // Listado de Publicaciones o Estado Vacío
+            Expanded(
+              child: _isLoading && _posts.isEmpty
+                  ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+                  : _filteredPosts.isEmpty
+                      ? Center(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(32.0),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(22),
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFFDCFCE7),
+                                    shape: BoxShape.circle,
                                   ),
-                                  const SizedBox(width: 6),
+                                  child: const Icon(Icons.forum_outlined, size: 48, color: Color(0xFF166534)),
+                                ),
+                                const SizedBox(height: 18),
+                                Text(
+                                  'Sin comentarios en tu comunidad aún',
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Comparte novedades con tus vecinos, reporta puntos críticos o envía avisos sobre el servicio de limpieza pública en $zone.',
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 13,
+                                    color: AppColors.textSecondary,
+                                    height: 1.4,
+                                  ),
+                                ),
+                                const SizedBox(height: 20),
+                                ElevatedButton.icon(
+                                  onPressed: _openCreatePostDialog,
+                                  icon: const Icon(Icons.edit_note_rounded, size: 20),
+                                  label: Text(
+                                    'Crear primera publicación',
+                                    style: GoogleFonts.poppins(fontWeight: FontWeight.bold),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.primary,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          itemCount: _filteredPosts.length,
+                          separatorBuilder: (context, index) => const SizedBox(height: 12),
+                          itemBuilder: (context, index) {
+                            final post = _filteredPosts[index];
+                            final isNetworkPhoto = post.photoPath != null && post.photoPath!.startsWith('http');
+                            final isLocalPhoto = post.photoPath != null && !isNetworkPhoto;
+
+                            return Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: AppColors.border),
+                                boxShadow: AppStyles.cardShadow,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // Autor + Tiempo + Tag
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          CircleAvatar(
+                                            radius: 15,
+                                            backgroundColor: AppColors.secondaryLight,
+                                            child: Text(
+                                              post.author.isNotEmpty ? post.author[0].toUpperCase() : 'V',
+                                              style: GoogleFonts.poppins(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold,
+                                                color: AppColors.primaryDark,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                post.author,
+                                                style: GoogleFonts.poppins(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: AppColors.textPrimary,
+                                                ),
+                                              ),
+                                              Text(
+                                                post.time,
+                                                style: GoogleFonts.poppins(
+                                                  fontSize: 11,
+                                                  color: AppColors.textSecondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: post.tagColor.withValues(alpha: 0.12),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          post.tag,
+                                          style: GoogleFonts.poppins(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.bold,
+                                            color: post.tagColor,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+
+                                  const SizedBox(height: 10),
+
+                                  // Texto
                                   Text(
-                                    '${post.likes} apoyos',
+                                    post.text,
                                     style: GoogleFonts.poppins(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: post.isLiked ? AppColors.primary : AppColors.textSecondary,
+                                      fontSize: 12.5,
+                                      color: AppColors.textPrimary,
+                                      height: 1.4,
                                     ),
+                                  ),
+
+                                  // Foto si existe
+                                  if (post.photoPath != null) ...[
+                                    const SizedBox(height: 10),
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: isNetworkPhoto
+                                          ? Image.network(
+                                              post.photoPath!,
+                                              height: 160,
+                                              width: double.infinity,
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                                            )
+                                          : (isLocalPhoto && File(post.photoPath!).existsSync()
+                                              ? Image.file(
+                                                  File(post.photoPath!),
+                                                  height: 160,
+                                                  width: double.infinity,
+                                                  fit: BoxFit.cover,
+                                                )
+                                              : const SizedBox.shrink()),
+                                    ),
+                                  ],
+
+                                  const SizedBox(height: 10),
+                                  const Divider(height: 1, color: AppColors.border),
+                                  const SizedBox(height: 6),
+
+                                  // Botón de Apoyo / Like
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      InkWell(
+                                        onTap: () async {
+                                          setState(() {
+                                            post.isLiked = !post.isLiked;
+                                            post.likes += post.isLiked ? 1 : -1;
+                                          });
+
+                                          if (post.id > 0) {
+                                            try {
+                                              await ApiClient.post(ApiConfig.citizenCommunityLike(post.id));
+                                            } catch (_) {}
+                                          }
+                                        },
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                post.isLiked ? Icons.thumb_up_alt : Icons.thumb_up_alt_outlined,
+                                                size: 16,
+                                                color: post.isLiked ? AppColors.primary : AppColors.textSecondary,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                '${post.likes} apoyos',
+                                                style: GoogleFonts.poppins(
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: post.isLiked ? AppColors.primary : AppColors.textSecondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        'Zona verificada',
+                                        style: GoogleFonts.poppins(
+                                          fontSize: 11,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
-                            ),
-                          ),
-                          Text(
-                            'Zona verificada',
-                            style: GoogleFonts.poppins(
-                              fontSize: 11,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                );
-              },
+                            );
+                          },
+                        ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

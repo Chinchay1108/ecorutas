@@ -79,11 +79,28 @@ class DriverLocationService {
     if (!_isTransmitting || _activeDetalleId == null) return;
 
     try {
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
+      LocationSettings locationSettings;
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        locationSettings = AndroidSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 3,
+          forceLocationManager: false,
+          intervalDuration: const Duration(seconds: ApiConfig.gpsBroadcastIntervalSeconds),
+          foregroundNotificationConfig: const ForegroundNotificationConfig(
+            notificationText: "Transmitiendo ubicación de recolección en tiempo real",
+            notificationTitle: "EcoRutas - Unidad en Ruta",
+            enableWakeLock: true,
+          ),
+        );
+      } else {
+        locationSettings = const LocationSettings(
           accuracy: LocationAccuracy.high,
           timeLimit: Duration(seconds: 4),
-        ),
+        );
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: locationSettings,
       );
 
       // Actualizar siempre el notificador en vivo (para que la UI y el ciudadano sepan que la app está viva)
