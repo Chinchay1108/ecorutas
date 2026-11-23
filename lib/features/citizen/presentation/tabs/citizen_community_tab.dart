@@ -297,27 +297,38 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
                                       newPost = CommunityPost.fromJson(res['data'] as Map<String, dynamic>);
                                     }
                                   }
-                                } catch (_) {
-                                  // Continúa localmente ante desconexión
-                                }
 
-                                if (mounted) {
-                                  setState(() {
-                                    _posts.insert(0, newPost);
-                                  });
-                                }
+                                  if (mounted) {
+                                    setState(() {
+                                      _posts.insert(0, newPost);
+                                    });
+                                  }
 
-                                if (dialogContext.mounted) {
-                                  Navigator.of(ctx).pop();
-                                }
+                                  if (dialogContext.mounted) {
+                                    Navigator.of(ctx).pop();
+                                  }
 
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('Publicación compartida con los vecinos', style: GoogleFonts.poppins()),
-                                      backgroundColor: AppColors.primary,
-                                    ),
-                                  );
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Publicación compartida con los vecinos', style: GoogleFonts.poppins()),
+                                        backgroundColor: AppColors.primary,
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (dialogContext.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Error al publicar en el servidor: $e', style: GoogleFonts.poppins()),
+                                        backgroundColor: const Color(0xFFDC2626),
+                                      ),
+                                    );
+                                  }
+                                } finally {
+                                  if (dialogContext.mounted) {
+                                    setModalState(() => isSubmitting = false);
+                                  }
                                 }
                               },
                         style: ElevatedButton.styleFrom(

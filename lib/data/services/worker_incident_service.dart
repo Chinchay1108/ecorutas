@@ -77,7 +77,7 @@ class WorkerIncidentService {
       resolved: false,
     );
 
-    // Intentar sincronizar con el backend
+    // Sincronizar obligatoriamente con el backend
     try {
       if (photoPath != null && await File(photoPath).exists()) {
         final res = await ApiClient.postMultipart(
@@ -118,12 +118,13 @@ class WorkerIncidentService {
           incident = WorkerIncident.fromJson(res['data'] as Map<String, dynamic>);
         }
       }
-    } catch (_) {
-      // En caso de fallo de red, se conserva el incidente local
-    }
 
-    addIncident(incident);
-    return incident;
+      addIncident(incident);
+      return incident;
+    } catch (e) {
+      debugPrint('Error registrando incidencia en el servidor: $e');
+      rethrow;
+    }
   }
 
   static String _resolveUserName() {

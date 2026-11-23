@@ -134,11 +134,11 @@ class _EcoIncidentDialogState extends State<EcoIncidentDialog> {
           behavior: SnackBarBehavior.floating,
         ),
       );
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('No se pudo enviar el reporte. Intente nuevamente.', style: GoogleFonts.poppins()),
+            content: Text('No se pudo enviar el reporte: $e', style: GoogleFonts.poppins()),
             backgroundColor: AppColors.error,
           ),
         );
