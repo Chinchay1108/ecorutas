@@ -78,6 +78,17 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
   }
 
   Future<void> _checkLocationPermission() async {
+    final savedLat = SessionStorage.userLat;
+    final savedLng = SessionStorage.userLng;
+    if (savedLat != null && savedLng != null) {
+      if (mounted) {
+        setState(() {
+          _citizenHomeLocation = LatLng(savedLat, savedLng);
+          _updateMarkers();
+        });
+      }
+    }
+
     try {
       LocationPermission perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied) {
@@ -85,12 +96,14 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
       }
       if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
         if (mounted) setState(() => _hasLocationPermission = true);
-        final pos = await Geolocator.getCurrentPosition();
-        if (mounted) {
-          setState(() {
-            _citizenHomeLocation = LatLng(pos.latitude, pos.longitude);
-            _updateMarkers();
-          });
+        if (_citizenHomeLocation == null) {
+          final pos = await Geolocator.getCurrentPosition();
+          if (mounted) {
+            setState(() {
+              _citizenHomeLocation = LatLng(pos.latitude, pos.longitude);
+              _updateMarkers();
+            });
+          }
         }
       }
     } catch (_) {}

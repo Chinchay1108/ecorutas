@@ -42,12 +42,16 @@ class _CitizenSchedulesTabState extends State<CitizenSchedulesTab> {
 
       if (preferredZoneId != null) {
         matching = list.where((s) => s.zonaId == preferredZoneId).firstOrNull;
+      } else {
+        matching = list.firstOrNull;
       }
-      matching ??= list.firstOrNull;
 
       setState(() {
         _allSchedules = list;
         _userSchedule = matching;
+        if (matching == null && preferredZoneId != null) {
+          _errorMessage = 'No se encontró programación registrada para tu sector asignado (${SessionStorage.userZoneNombre ?? 'Sector $preferredZoneId'}).';
+        }
         _isLoading = false;
       });
     } catch (_) {
@@ -209,58 +213,29 @@ class _CitizenSchedulesTabState extends State<CitizenSchedulesTab> {
                     ],
                   ),
                 ),
-                if (_allSchedules.length > 1)
-                  PopupMenuButton<int>(
-                    tooltip: 'Cambiar sector de consulta',
-                    onSelected: _changeZone,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.border),
-                        boxShadow: AppStyles.cardShadow,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.swap_horiz, size: 16, color: AppColors.primaryDark),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Cambiar sector',
-                            style: GoogleFonts.poppins(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.bold,
-                              color: AppColors.primaryDark,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    itemBuilder: (ctx) => _allSchedules.map((s) {
-                      final isSelected = s.zonaId == schedule.zonaId;
-                      return PopupMenuItem<int>(
-                        value: s.zonaId,
-                        child: Row(
-                          children: [
-                            Icon(
-                              isSelected ? Icons.check_circle : Icons.circle_outlined,
-                              size: 16,
-                              color: isSelected ? AppColors.primary : AppColors.textMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '${s.zonaCodigo} - ${s.zonaNombre}',
-                              style: GoogleFonts.poppins(
-                                fontSize: 13,
-                                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }).toList(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
                   ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.verified, size: 15, color: AppColors.primaryDark),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Mi Sector Asignado',
+                        style: GoogleFonts.poppins(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.primaryDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 14),

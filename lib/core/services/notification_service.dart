@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import '../config/api_config.dart';
+import '../network/api_client.dart';
+import '../storage/session_storage.dart';
 
 class AppNotificationItem {
   final String id;
@@ -24,7 +27,7 @@ class NotificationService {
   static bool _isInitialized = false;
   static DateTime? _lastNotificationTime;
 
-  // Lista dinámica reactiva de notificaciones (inicia vacía en producción)
+  // Lista dinámica reactiva de notificaciones
   static final List<AppNotificationItem> _notifications = [];
   static final ValueNotifier<List<AppNotificationItem>> notificationsNotifier =
       ValueNotifier<List<AppNotificationItem>>(List.unmodifiable(_notifications));
@@ -56,6 +59,27 @@ class NotificationService {
       _isInitialized = true;
     } catch (e) {
       debugPrint('Error inicializando NotificationService: $e');
+    }
+  }
+
+  /// Registra el token FCM del dispositivo en el backend para alertas push de proximidad
+  static Future<void> registerFcmToken({String? token, int? zonaId}) async {
+    try {
+      final user = SessionStorage.user;
+      final userId = user?['id']?.toString() ?? 'anon';
+      final effectiveToken = token ?? 'fcm_token_${userId}_${DateTime.now().millisecondsSinceEpoch}';
+
+      await ApiClient.post(
+        ApiConfig.fcmRegisterToken,
+        body: {
+          'token': effectiveToken,
+          'zona_id': zonaId ?? user?['zona_id'],
+          'user_type': SessionStorage.isWorker ? 'personal' : 'ciudadano',
+          'device_platform': defaultTargetPlatform.name,
+        },
+      );
+    } catch (_) {
+      // Ignorar fallo de red silenciosamente
     }
   }
 

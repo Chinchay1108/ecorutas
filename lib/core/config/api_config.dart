@@ -85,4 +85,20 @@ class ApiConfig {
   static String get citizenActiveTrucks => '$baseUrl/ciudadano/camiones-activos';
   static String citizenTruckDetail(int programacionDetalleId) =>
       '$baseUrl/ciudadano/camiones-activos/$programacionDetalleId';
+
+  // ---------------------------------------------------------------------------
+  // 5. Comunidad Vecinal (Muro de Reportes y Avisos Ciudadanos)
+  // ---------------------------------------------------------------------------
+  static String get citizenCommunity => '$baseUrl/ciudadano/comunidad';
+  static String citizenCommunityLike(int id) => '$baseUrl/ciudadano/comunidad/$id/like';
+
+  // ---------------------------------------------------------------------------
+  // 6. Incidencias Operativas en Ruta (Trabajador / Cuadrilla)
+  // ---------------------------------------------------------------------------
+  static String get workerIncidents => '$baseUrl/trabajador/incidencias';
+
+  // ---------------------------------------------------------------------------
+  // 7. Push Notifications y Registro de Tokens FCM
+  // ---------------------------------------------------------------------------
+  static String get fcmRegisterToken => '$baseUrl/fcm/token';
 }

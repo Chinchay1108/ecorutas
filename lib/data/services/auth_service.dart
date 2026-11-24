@@ -1,5 +1,6 @@
 import '../../core/config/api_config.dart';
 import '../../core/network/api_client.dart';
+import '../../core/services/notification_service.dart';
 import '../../core/storage/session_storage.dart';
 import '../models/auth_user.dart';
 
@@ -24,6 +25,9 @@ class AuthService {
       user: authResp.user.toJson(),
     );
 
+    // Registrar token para notificaciones push en el sector asignado
+    NotificationService.registerFcmToken(zonaId: authResp.user.zonaId);
+
     return authResp;
   }
 
@@ -35,6 +39,8 @@ class AuthService {
     required String password,
     String? telefono,
     String? direccion,
+    double? latitud,
+    double? longitud,
     int? zonaId,
   }) async {
     final body = <String, dynamic>{
@@ -46,6 +52,8 @@ class AuthService {
     };
     if (telefono != null && telefono.isNotEmpty) body['telefono'] = telefono.trim();
     if (direccion != null && direccion.isNotEmpty) body['direccion'] = direccion.trim();
+    if (latitud != null) body['latitud'] = latitud;
+    if (longitud != null) body['longitud'] = longitud;
     if (zonaId != null) body['zona_id'] = zonaId;
 
     final response = await ApiClient.post(
@@ -60,6 +68,9 @@ class AuthService {
       accountType: authResp.accountType,
       user: authResp.user.toJson(),
     );
+
+    // Registrar token para notificaciones push en el sector asignado
+    NotificationService.registerFcmToken(zonaId: authResp.user.zonaId ?? zonaId);
 
     return authResp;
   }
