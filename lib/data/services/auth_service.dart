@@ -39,6 +39,8 @@ class AuthService {
     required String password,
     String? telefono,
     String? direccion,
+    double? latitud,
+    double? longitud,
     int? zonaId,
   }) async {
     final body = <String, dynamic>{
@@ -50,6 +52,8 @@ class AuthService {
     };
     if (telefono != null && telefono.isNotEmpty) body['telefono'] = telefono.trim();
     if (direccion != null && direccion.isNotEmpty) body['direccion'] = direccion.trim();
+    if (latitud != null) body['latitud'] = latitud;
+    if (longitud != null) body['longitud'] = longitud;
     if (zonaId != null) body['zona_id'] = zonaId;
 
     final response = await ApiClient.post(

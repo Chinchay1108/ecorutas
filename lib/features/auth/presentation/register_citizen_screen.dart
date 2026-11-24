@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/storage/session_storage.dart';
 import '../../../core/theme/app_colors.dart';
@@ -38,6 +43,15 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
   int? _selectedZoneId;
   bool _isLoadingZones = true;
 
+  // Mapa interactivo y delimitación de sector
+  GoogleMapController? _mapController;
+  LatLng? _selectedHomeLocation;
+  final Set<Polygon> _polygons = {};
+  final Set<Marker> _markers = {};
+  bool _isLocatingUser = false;
+  String? _locationStatusMessage;
+  bool _isLocationInsideZone = true;
+
   @override
   void initState() {
     super.initState();
@@ -53,6 +67,7 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
           _isLoadingZones = false;
           if (zones.isNotEmpty) {
             _selectedZoneId = zones.first.id;
+            _updateZonePolygon(_selectedZoneId);
           }
         });
       }
@@ -63,8 +78,202 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
     }
   }
 
+  void _updateZonePolygon(int? zoneId) {
+    _polygons.clear();
+    if (zoneId == null || _availableZones.isEmpty) return;
+
+    final zone = _availableZones.firstWhere(
+      (z) => z.id == zoneId,
+      orElse: () => _availableZones.first,
+    );
+
+    final List<LatLng> polygonCoords = [];
+
+    if (zone.perimetroGeoJson != null && zone.perimetroGeoJson!.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(zone.perimetroGeoJson!) as Map<String, dynamic>;
+        final type = decoded['type'] as String?;
+        final coords = decoded['coordinates'] as List<dynamic>?;
+
+        if (type == 'Polygon' && coords != null && coords.isNotEmpty) {
+          final ring = coords.first as List<dynamic>;
+          for (final pt in ring) {
+            final p = pt as List<dynamic>;
+            polygonCoords.add(LatLng((p[1] as num).toDouble(), (p[0] as num).toDouble()));
+          }
+        } else if (type == 'MultiPolygon' && coords != null && coords.isNotEmpty) {
+          final poly = coords.first as List<dynamic>;
+          if (poly.isNotEmpty) {
+            final ring = poly.first as List<dynamic>;
+            for (final pt in ring) {
+              final p = pt as List<dynamic>;
+              polygonCoords.add(LatLng((p[1] as num).toDouble(), (p[0] as num).toDouble()));
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (polygonCoords.isEmpty) {
+      polygonCoords.addAll(const [
+        LatLng(-6.7650, -79.8520),
+        LatLng(-6.7580, -79.8450),
+        LatLng(-6.7620, -79.8320),
+        LatLng(-6.7720, -79.8360),
+        LatLng(-6.7750, -79.8480),
+      ]);
+    }
+
+    _polygons.add(
+      Polygon(
+        polygonId: PolygonId('zona_${zone.id}'),
+        points: polygonCoords,
+        strokeColor: AppColors.primaryDark,
+        strokeWidth: 2,
+        fillColor: AppColors.primary.withValues(alpha: 0.18),
+      ),
+    );
+
+    // Calcular centroide del polígono
+    double sumLat = 0;
+    double sumLng = 0;
+    for (final pt in polygonCoords) {
+      sumLat += pt.latitude;
+      sumLng += pt.longitude;
+    }
+    final centroid = LatLng(sumLat / polygonCoords.length, sumLng / polygonCoords.length);
+
+    // Si aún no ha seleccionado pin, inicializarlo en el centro del sector
+    if (_selectedHomeLocation == null) {
+      _selectedHomeLocation = centroid;
+      _isLocationInsideZone = true;
+      _locationStatusMessage = '📍 Pin fijado en el centro de ${zone.nombre}';
+    } else {
+      _checkPointInPolygon(_selectedHomeLocation!, polygonCoords);
+    }
+
+    _updateHomeMarker();
+
+    _mapController?.animateCamera(
+      CameraUpdate.newLatLngZoom(centroid, 14.5),
+    );
+  }
+
+  bool _isPointInsidePolygon(LatLng point, List<LatLng> polygon) {
+    if (polygon.length < 3) return false;
+    bool inside = false;
+    int j = polygon.length - 1;
+    for (int i = 0; i < polygon.length; i++) {
+      final pi = polygon[i];
+      final pj = polygon[j];
+      if ((pi.latitude > point.latitude) != (pj.latitude > point.latitude) &&
+          (point.longitude < (pj.longitude - pi.longitude) * (point.latitude - pi.latitude) / (pj.latitude - pi.latitude) + pi.longitude)) {
+        inside = !inside;
+      }
+      j = i;
+    }
+    return inside;
+  }
+
+  void _checkPointInPolygon(LatLng point, List<LatLng> polygonCoords) {
+    final inside = _isPointInsidePolygon(point, polygonCoords);
+    _isLocationInsideZone = inside;
+    if (inside) {
+      _locationStatusMessage = '📍 Domicilio dentro del límite de este sector';
+    } else {
+      _locationStatusMessage = '⚠️ El pin seleccionado se encuentra fuera del límite de este sector';
+    }
+  }
+
+  void _onMapTapped(LatLng position) {
+    setState(() {
+      _selectedHomeLocation = position;
+      if (_polygons.isNotEmpty) {
+        _checkPointInPolygon(position, _polygons.first.points);
+      }
+      _updateHomeMarker();
+    });
+  }
+
+  void _updateHomeMarker() {
+    _markers.clear();
+    if (_selectedHomeLocation != null) {
+      _markers.add(
+        Marker(
+          markerId: const MarkerId('home_location'),
+          position: _selectedHomeLocation!,
+          draggable: true,
+          infoWindow: const InfoWindow(
+            title: '📍 Mi Domicilio',
+            snippet: 'Arrastra o toca el mapa para ajustar',
+          ),
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+          onDragEnd: (newPos) {
+            setState(() {
+              _selectedHomeLocation = newPos;
+              if (_polygons.isNotEmpty) {
+                _checkPointInPolygon(newPos, _polygons.first.points);
+              }
+            });
+          },
+        ),
+      );
+    }
+  }
+
+  Future<void> _useCurrentLocation() async {
+    setState(() => _isLocatingUser = true);
+    try {
+      LocationPermission perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.deniedForever) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Permiso de GPS denegado. Habilítelo en ajustes.')),
+          );
+        }
+        return;
+      }
+      if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
+        final pos = await Geolocator.getCurrentPosition();
+        final currentLatLng = LatLng(pos.latitude, pos.longitude);
+
+        // Detectar si pertenece a una zona registrada
+        final detected = await CitizenService.detectZone(pos.latitude, pos.longitude);
+        if (detected != null) {
+          final detectedZoneId = detected.zona.id;
+          final zoneExists = _availableZones.any((z) => z.id == detectedZoneId);
+          if (zoneExists) {
+            _selectedZoneId = detectedZoneId;
+          }
+        }
+
+        if (mounted) {
+          setState(() {
+            _selectedHomeLocation = currentLatLng;
+            _updateZonePolygon(_selectedZoneId);
+            _mapController?.animateCamera(
+              CameraUpdate.newLatLngZoom(currentLatLng, 16.0),
+            );
+          });
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo obtener la posición GPS')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLocatingUser = false);
+    }
+  }
+
   @override
   void dispose() {
+    _mapController?.dispose();
     _dniController.dispose();
     _nombresController.dispose();
     _apellidosController.dispose();
@@ -92,8 +301,17 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
         password: _passwordController.text,
         telefono: _telefonoController.text,
         direccion: _direccionController.text,
+        latitud: _selectedHomeLocation?.latitude,
+        longitud: _selectedHomeLocation?.longitude,
         zonaId: _selectedZoneId,
       );
+
+      if (_selectedHomeLocation != null) {
+        await SessionStorage.updateUserLocation(
+          _selectedHomeLocation!.latitude,
+          _selectedHomeLocation!.longitude,
+        );
+      }
 
       if (_selectedZoneId != null && _availableZones.isNotEmpty) {
         final zone = _availableZones.firstWhere(
@@ -364,7 +582,10 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
                               );
                             }).toList(),
                             onChanged: (val) {
-                              setState(() => _selectedZoneId = val);
+                              setState(() {
+                                _selectedZoneId = val;
+                                _updateZonePolygon(val);
+                              });
                             },
                             validator: (val) => val == null ? 'Seleccione su sector de recojo' : null,
                           ),
@@ -389,6 +610,136 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
                                 color: const Color(0xFF166534),
                                 height: 1.35,
                               ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // Delimitación del Sector y Fijación de Domicilio en Mapa
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('UBICACIÓN DE TU CASA EN EL MAPA', style: AppTypography.labelUppercase),
+                        if (_isLocatingUser)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: AppStyles.cardShadow,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: [
+                          // Barra superior con botón GPS
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            color: const Color(0xFFF8FAF8),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.touch_app_outlined, size: 16, color: AppColors.textMuted),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Toca el mapa o arrastra el pin 📍 para fijar tu casa',
+                                    style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textSecondary),
+                                  ),
+                                ),
+                                InkWell(
+                                  onTap: _isLocatingUser ? null : _useCurrentLocation,
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primary.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.my_location, size: 13, color: AppColors.primaryDark),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          'Mi GPS',
+                                          style: GoogleFonts.poppins(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: AppColors.primaryDark,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          // Lienzo interactivo del mapa con polígono del sector
+                          SizedBox(
+                            height: 230,
+                            child: GoogleMap(
+                              initialCameraPosition: CameraPosition(
+                                target: _selectedHomeLocation ?? const LatLng(-6.77137, -79.84088),
+                                zoom: 14.5,
+                              ),
+                              polygons: _polygons,
+                              markers: _markers,
+                              onMapCreated: (controller) {
+                                _mapController = controller;
+                                if (_selectedZoneId != null) {
+                                  _updateZonePolygon(_selectedZoneId);
+                                }
+                              },
+                              onTap: _onMapTapped,
+                              gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                                Factory<OneSequenceGestureRecognizer>(
+                                  () => EagerGestureRecognizer(),
+                                ),
+                              },
+                              zoomControlsEnabled: false,
+                              mapToolbarEnabled: false,
+                              myLocationButtonEnabled: false,
+                            ),
+                          ),
+                          // Barra de estado de coordenadas y delimitación
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            color: _isLocationInsideZone ? const Color(0xFFF0FDF4) : const Color(0xFFFEF3C7),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _isLocationInsideZone ? Icons.check_circle_outline : Icons.warning_amber_rounded,
+                                  size: 15,
+                                  color: _isLocationInsideZone ? const Color(0xFF16A34A) : const Color(0xFFD97706),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    _locationStatusMessage ??
+                                        (_selectedHomeLocation != null
+                                            ? '📍 Coordenadas: ${_selectedHomeLocation!.latitude.toStringAsFixed(4)}, ${_selectedHomeLocation!.longitude.toStringAsFixed(4)}'
+                                            : 'Selecciona la ubicación de tu domicilio'),
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: _isLocationInsideZone ? const Color(0xFF166534) : const Color(0xFF92400E),
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],

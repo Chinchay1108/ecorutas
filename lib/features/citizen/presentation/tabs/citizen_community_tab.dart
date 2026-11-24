@@ -16,6 +16,7 @@ class CommunityPost {
   final String tag;
   final Color tagColor;
   final String? photoPath;
+  final String? zona;
   int likes;
   bool isLiked;
 
@@ -27,6 +28,7 @@ class CommunityPost {
     required this.tag,
     required this.tagColor,
     this.photoPath,
+    this.zona,
     this.likes = 0,
     this.isLiked = false,
   });
@@ -46,6 +48,7 @@ class CommunityPost {
       tag: tag,
       tagColor: tColor,
       photoPath: json['photo_url']?.toString() ?? json['photoPath']?.toString(),
+      zona: json['zona']?.toString(),
       likes: json['likes'] is int ? json['likes'] : int.tryParse(json['likes']?.toString() ?? '0') ?? 0,
       isLiked: false,
     );
@@ -62,6 +65,7 @@ class CitizenCommunityTab extends StatefulWidget {
 }
 
 class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
+  bool _onlyMySector = true; // Por defecto filtrado a Mi Sector
   String _selectedFilter = 'Todos'; // 'Todos', 'Puntos Críticos', 'Avisos'
   final ImagePicker _picker = ImagePicker();
   bool _isLoading = false;
@@ -78,7 +82,12 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
   Future<void> _fetchPosts() async {
     setState(() => _isLoading = true);
     try {
-      final response = await ApiClient.get(ApiConfig.citizenCommunity);
+      final userZoneId = SessionStorage.userZoneId;
+      var url = ApiConfig.citizenCommunity;
+      if (_onlyMySector && userZoneId != null) {
+        url += '?zona_id=$userZoneId';
+      }
+      final response = await ApiClient.get(url);
       if (response['success'] == true && response['data'] is List) {
         final list = (response['data'] as List)
             .map((item) => CommunityPost.fromJson(item as Map<String, dynamic>))
@@ -414,6 +423,100 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
               ),
             ),
 
+            // Selector de Alcance: Mi Sector vs Todo el Distrito
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        if (!_onlyMySector) {
+                          setState(() => _onlyMySector = true);
+                          _fetchPosts();
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          color: _onlyMySector ? AppColors.primary : Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _onlyMySector ? AppColors.primary : AppColors.border,
+                          ),
+                          boxShadow: _onlyMySector ? AppStyles.cardShadow : null,
+                        ),
+                        alignment: Alignment.center,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.location_on,
+                              size: 14,
+                              color: _onlyMySector ? Colors.white : AppColors.textSecondary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Mi Sector',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: _onlyMySector ? Colors.white : AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        if (_onlyMySector) {
+                          setState(() => _onlyMySector = false);
+                          _fetchPosts();
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          color: !_onlyMySector ? AppColors.primary : Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: !_onlyMySector ? AppColors.primary : AppColors.border,
+                          ),
+                          boxShadow: !_onlyMySector ? AppStyles.cardShadow : null,
+                        ),
+                        alignment: Alignment.center,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.public,
+                              size: 14,
+                              color: !_onlyMySector ? Colors.white : AppColors.textSecondary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Todo el Distrito',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: !_onlyMySector ? Colors.white : AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
             // Filtros tipo Chip
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -544,7 +647,7 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
                                                 ),
                                               ),
                                               Text(
-                                                post.time,
+                                                post.zona != null ? '${post.time} • ${post.zona}' : post.time,
                                                 style: GoogleFonts.poppins(
                                                   fontSize: 11,
                                                   color: AppColors.textSecondary,

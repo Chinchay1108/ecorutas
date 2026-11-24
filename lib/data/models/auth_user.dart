@@ -11,6 +11,8 @@ class AuthUser {
   final String? licencia;
   final String? fotoUrl;
   final String? direccion;
+  final double? latitud;
+  final double? longitud;
   final int? zonaId;
 
   AuthUser({
@@ -26,6 +28,8 @@ class AuthUser {
     this.licencia,
     this.fotoUrl,
     this.direccion,
+    this.latitud,
+    this.longitud,
     this.zonaId,
   });
 
@@ -43,6 +47,8 @@ class AuthUser {
       licencia: json['licencia'] as String?,
       fotoUrl: json['foto_url'] as String?,
       direccion: json['direccion'] as String?,
+      latitud: (json['latitud'] as num?)?.toDouble() ?? (json['lat'] as num?)?.toDouble(),
+      longitud: (json['longitud'] as num?)?.toDouble() ?? (json['lng'] as num?)?.toDouble(),
       zonaId: json['zona_id'] as int?,
     );
   }
@@ -61,6 +67,8 @@ class AuthUser {
       'licencia': licencia,
       'foto_url': fotoUrl,
       'direccion': direccion,
+      'latitud': latitud,
+      'longitud': longitud,
       'zona_id': zonaId,
     };
   }

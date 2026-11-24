@@ -87,6 +87,27 @@ class SessionStorage {
     return u['zona_nombre']?.toString();
   }
 
+  static double? get userLat {
+    final u = user;
+    if (u == null) return null;
+    final val = u['latitud'] ?? u['lat'];
+    return (val as num?)?.toDouble();
+  }
+
+  static double? get userLng {
+    final u = user;
+    if (u == null) return null;
+    final val = u['longitud'] ?? u['lng'];
+    return (val as num?)?.toDouble();
+  }
+
+  static Future<void> updateUserLocation(double lat, double lng) async {
+    final u = user ?? <String, dynamic>{};
+    u['latitud'] = lat;
+    u['longitud'] = lng;
+    await prefs.setString(_keyUser, jsonEncode(u));
+  }
+
   static Future<void> updateUserZone({required int zonaId, required String zonaNombre}) async {
     final u = user ?? <String, dynamic>{};
     u['zona_id'] = zonaId;
