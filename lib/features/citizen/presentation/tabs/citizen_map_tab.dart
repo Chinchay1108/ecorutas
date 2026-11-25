@@ -164,9 +164,14 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
 
   Future<void> _fetchActiveTrucks() async {
     try {
-      final trucks = await CitizenService.getActiveTrucks(
+      var trucks = await CitizenService.getActiveTrucks(
         zonaId: _assignedZone?.id,
       ).catchError((_) => <ActiveTruck>[]);
+
+      // Si no hay camiones en la zona asignada, buscar en general para no ocultar unidades activas en pruebas
+      if (trucks.isEmpty && _assignedZone != null) {
+        trucks = await CitizenService.getActiveTrucks().catchError((_) => <ActiveTruck>[]);
+      }
 
       if (mounted) {
         setState(() {
@@ -222,13 +227,30 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
     );
 
     final List<LatLng> linePoints = [];
+    final List<LatLng> decodedRoutePoints = [];
+
     for (final ruta in zone.rutas) {
+      if (ruta.polyline != null && ruta.polyline!.trim().isNotEmpty) {
+        final decoded = ShiftRoute.decodePolyline(ruta.polyline!);
+        if (decoded.isNotEmpty) {
+          decodedRoutePoints.addAll(decoded);
+        }
+      }
       for (final pt in ruta.puntos) {
         linePoints.add(LatLng(pt.lat, pt.lng));
       }
     }
 
-    if (linePoints.isNotEmpty) {
+    if (decodedRoutePoints.isNotEmpty) {
+      _polylines.add(
+        Polyline(
+          polylineId: PolylineId('ruta_${zone.id}'),
+          points: decodedRoutePoints,
+          color: AppColors.primaryDark,
+          width: 4,
+        ),
+      );
+    } else if (linePoints.isNotEmpty) {
       _polylines.add(
         Polyline(
           polylineId: PolylineId('ruta_${zone.id}'),

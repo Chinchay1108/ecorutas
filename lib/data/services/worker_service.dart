@@ -34,8 +34,13 @@ class WorkerService {
     return shift;
   }
 
-  static Future<Map<String, dynamic>> startShift() async {
-    final res = await ApiClient.post(ApiConfig.workerStartShift);
+  static Future<Map<String, dynamic>> startShift({double? lat, double? lng}) async {
+    final Map<String, dynamic> body = {};
+    if (lat != null && lng != null) {
+      body['lat'] = lat;
+      body['lng'] = lng;
+    }
+    final res = await ApiClient.post(ApiConfig.workerStartShift, body: body.isNotEmpty ? body : null);
     shiftStatusNotifier.value = 'En Curso';
     return res;
   }

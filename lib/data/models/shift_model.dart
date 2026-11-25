@@ -33,6 +33,7 @@ class ShiftRoute {
   final String codigo;
   final int? distanciaM;
   final int? duracionS;
+  final String? polyline;
   final List<ShiftRoutePoint> puntos;
 
   ShiftRoute({
@@ -41,6 +42,7 @@ class ShiftRoute {
     required this.codigo,
     this.distanciaM,
     this.duracionS,
+    this.polyline,
     required this.puntos,
   });
 
@@ -51,10 +53,41 @@ class ShiftRoute {
       codigo: json['codigo'] as String? ?? '',
       distanciaM: json['distancia_m'] as int?,
       duracionS: json['duracion_s'] as int?,
+      polyline: json['polyline'] as String?,
       puntos: (json['puntos'] as List<dynamic>? ?? [])
           .map((e) => ShiftRoutePoint.fromJson(e as Map<String, dynamic>))
           .toList(),
     );
+  }
+
+  static List<Map<String, double>> decodePolyline(String encoded) {
+    List<Map<String, double>> points = [];
+    int index = 0, len = encoded.length;
+    int lat = 0, lng = 0;
+
+    while (index < len) {
+      int b, shift = 0, result = 0;
+      do {
+        b = encoded.codeUnitAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      int dlat = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
+      lat += dlat;
+
+      shift = 0;
+      result = 0;
+      do {
+        b = encoded.codeUnitAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      int dlng = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
+      lng += dlng;
+
+      points.add({'lat': lat / 1E5, 'lng': lng / 1E5});
+    }
+    return points;
   }
 }
 

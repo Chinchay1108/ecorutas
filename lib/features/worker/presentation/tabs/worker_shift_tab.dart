@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/storage/session_storage.dart';
@@ -258,12 +259,24 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       _isActionLoading = true;
     });
 
+    double? currentLat;
+    double? currentLng;
     try {
-      final resp = await WorkerService.startShift();
-      final esConductor = resp['es_conductor'] as bool? ?? isDriver;
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 4),
+      );
+      currentLat = pos.latitude;
+      currentLng = pos.longitude;
+    } catch (_) {}
 
-      if (esConductor && _shift?.detalleId != null) {
-        await DriverLocationService.startTracking(_shift!.detalleId!);
+    try {
+      final resp = await WorkerService.startShift(lat: currentLat, lng: currentLng);
+      final esConductor = resp['es_conductor'] as bool? ?? isDriver;
+      final detalleId = (resp['programacion_detalle_id'] as int?) ?? _shift?.detalleId;
+
+      if (esConductor && detalleId != null) {
+        await DriverLocationService.startTracking(detalleId);
       }
 
       if (!mounted) return;
