@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/config/api_config.dart';
 import '../../../../core/services/notification_service.dart';
@@ -235,6 +237,11 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
           width: 4,
         ),
       );
+
+      // Consultar trazado exacto por calles vía OSRM
+      if (linePoints.length >= 2) {
+        _fetchStreetPolyline(zone.id, linePoints);
+      }
     }
 
     if (polygonCoords.isNotEmpty) {
@@ -243,6 +250,40 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
         CameraUpdate.newLatLngZoom(_mapCenter, 14.5),
       );
     }
+  }
+
+  Future<void> _fetchStreetPolyline(int zoneId, List<LatLng> waypoints) async {
+    try {
+      final coordsStr = waypoints.map((p) => '${p.longitude},${p.latitude}').join(';');
+      final url = Uri.parse('https://router.project-osrm.org/route/v1/driving/$coordsStr?overview=full&geometries=geojson');
+      final res = await http.get(url).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        if (data['code'] == 'Ok' && data['routes'] is List && (data['routes'] as List).isNotEmpty) {
+          final coordinates = data['routes'][0]['geometry']['coordinates'] as List<dynamic>?;
+          if (coordinates != null && coordinates.isNotEmpty) {
+            final streetPoints = coordinates.map((c) {
+              final list = c as List<dynamic>;
+              return LatLng((list[1] as num).toDouble(), (list[0] as num).toDouble());
+            }).toList();
+
+            if (mounted) {
+              setState(() {
+                _polylines.removeWhere((p) => p.polylineId.value == 'ruta_$zoneId');
+                _polylines.add(
+                  Polyline(
+                    polylineId: PolylineId('ruta_$zoneId'),
+                    points: streetPoints,
+                    color: AppColors.primaryDark,
+                    width: 4,
+                  ),
+                );
+              });
+            }
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   void _updateMarkers() {

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:http/http.dart' as http;
 import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
@@ -58,7 +59,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
 
       if (shift.zona != null) {
         _parsePolygon(shift.zona!.perimetroGeoJson);
-        _buildRoutePoints(shift.zona!.rutas);
+        await _buildRoutePoints(shift.zona!.rutas);
       }
     } catch (_) {}
 
@@ -108,26 +109,17 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     } catch (_) {}
   }
 
-  void _buildRoutePoints(List<ShiftRoute> rutas) {
+  Future<void> _buildRoutePoints(List<ShiftRoute> rutas) async {
     _polylines.clear();
     _markers.clear();
     _segments.clear();
 
-    final List<LatLng> linePoints = [];
+    final List<LatLng> waypoints = [];
 
     for (final ruta in rutas) {
       for (final pt in ruta.puntos) {
         final pos = LatLng(pt.lat, pt.lng);
-        linePoints.add(pos);
-
-        if (pt.direccion.isNotEmpty) {
-          _segments.add({
-            'name': pt.direccion,
-            'distance': 'Punto #${pt.orden}',
-            'status': 'pending',
-            'issue': null,
-          });
-        }
+        waypoints.add(pos);
 
         BitmapDescriptor markerIcon = BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure);
         if (pt.tipo == 'inicio') {
@@ -147,22 +139,94 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
                   : pt.tipo == 'fin'
                       ? 'Fin de Ruta'
                       : 'Punto de Paso',
-              snippet: pt.direccion,
+              snippet: pt.direccion.isNotEmpty ? pt.direccion : 'Punto #${pt.orden}',
             ),
           ),
         );
       }
     }
 
-    if (linePoints.isNotEmpty) {
-      _polylines.add(
-        Polyline(
-          polylineId: const PolylineId('ruta_activa'),
-          points: linePoints,
-          color: AppColors.primaryDark,
-          width: 5,
-        ),
-      );
+    if (waypoints.isEmpty) return;
+
+    // Inicialmente trazamos línea entre waypoints por si no hay conexión
+    List<LatLng> streetPath = List.from(waypoints);
+
+    // Consultar el trazado exacto por calles vía OSRM
+    if (waypoints.length >= 2) {
+      try {
+        final coordsStr = waypoints.map((p) => '${p.longitude},${p.latitude}').join(';');
+        final url = Uri.parse('https://router.project-osrm.org/route/v1/driving/$coordsStr?overview=full&geometries=geojson&steps=true');
+        final response = await http.get(url).timeout(const Duration(seconds: 5));
+
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body) as Map<String, dynamic>;
+          if (data['code'] == 'Ok' && data['routes'] is List && (data['routes'] as List).isNotEmpty) {
+            final route = data['routes'][0] as Map<String, dynamic>;
+            final geometry = route['geometry'] as Map<String, dynamic>?;
+            final coordinates = geometry?['coordinates'] as List<dynamic>?;
+
+            if (coordinates != null && coordinates.isNotEmpty) {
+              streetPath = coordinates.map((c) {
+                final list = c as List<dynamic>;
+                return LatLng((list[1] as num).toDouble(), (list[0] as num).toDouble());
+              }).toList();
+            }
+
+            // Alimentar tramos reales de calles y avenidas
+            final legs = route['legs'] as List<dynamic>?;
+            if (legs != null) {
+              for (final leg in legs) {
+                final steps = (leg as Map<String, dynamic>)['steps'] as List<dynamic>?;
+                if (steps != null) {
+                  for (final step in steps) {
+                    final s = step as Map<String, dynamic>;
+                    final name = (s['name'] as String?)?.trim();
+                    final distanceM = (s['distance'] as num?)?.round() ?? 0;
+                    if (name != null && name.isNotEmpty && distanceM > 10) {
+                      _segments.add({
+                        'name': name,
+                        'distance': '$distanceM m',
+                        'status': 'pending',
+                        'issue': null,
+                      });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Trazado OSRM fallback a línea de waypoints: $e');
+      }
+    }
+
+    // Fallback de tramos si no se obtuvieron nombres de calles
+    if (_segments.isEmpty) {
+      for (final ruta in rutas) {
+        for (final pt in ruta.puntos) {
+          _segments.add({
+            'name': pt.direccion.isNotEmpty ? pt.direccion : 'Tramo Punto #${pt.orden}',
+            'distance': 'Punto #${pt.orden}',
+            'status': 'pending',
+            'issue': null,
+          });
+        }
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        _polylines.clear();
+        _polylines.add(
+          Polyline(
+            polylineId: const PolylineId('ruta_activa'),
+            points: streetPath,
+            color: AppColors.primaryDark,
+            width: 5,
+          ),
+        );
+      });
     }
   }
 
