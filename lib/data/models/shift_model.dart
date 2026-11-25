@@ -135,7 +135,7 @@ class ShiftAssignment {
     if (!entradaMarcada) return false;
     if (ayudantes.isNotEmpty) {
       for (final a in ayudantes) {
-        if (a['asistencia_marcada'] == false) {
+        if (a['asistencia_marcada'] != true) {
           return false;
         }
       }
