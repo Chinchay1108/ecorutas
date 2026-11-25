@@ -134,9 +134,11 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
           if (shift.ayudantes.isNotEmpty) {
             _crewMembers = shift.ayudantes.map((a) {
               return {
+                'id': a['id'],
                 'nombre': a['nombre']?.toString() ?? 'Ayudante',
                 'rol': a['rol']?.toString() ?? 'Ayudante',
                 'asistencia': a['asistencia_marcada'] == true,
+                'hora': a['asistencia_hora']?.toString(),
               };
             }).toList();
           } else {
@@ -189,17 +191,67 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       return;
     }
 
-    if (!_isCrewAttendanceComplete) {
+    if (!_isConductorAttendanceMarked) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '⚠️ No se puede iniciar el recorrido: toda la cuadrilla debe marcar asistencia primero.',
+            '⚠️ Debes registrar tu asistencia de Entrada antes de iniciar el recorrido.',
             style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
           ),
           backgroundColor: const Color(0xFFD97706),
         ),
       );
       return;
+    }
+
+    // Si faltan ayudantes por marcar asistencia, confirmar con el conductor
+    if (!_isCrewAttendanceComplete && _crewMembers.isNotEmpty) {
+      final faltantes = _crewMembers
+          .where((m) => m['asistencia'] != true)
+          .map((m) => m['nombre']?.toString() ?? 'Ayudante')
+          .join(', ');
+
+      final bool? confirmar = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 26),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Cuadrilla Incompleta',
+                  style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'Los siguientes ayudantes aún no registran su asistencia de entrada:\n\n• $faltantes\n\n¿Deseas iniciar el recorrido de todas formas? Se incorporarán automáticamente al registrar su entrada.',
+            style: GoogleFonts.poppins(fontSize: 13, height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text('Cancelar', style: GoogleFonts.poppins(color: AppColors.textSecondary)),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryDark,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: Text(
+                'Sí, Iniciar',
+                style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmar != true) return;
     }
 
     setState(() {
@@ -614,7 +666,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     final estadoPersonal = shift.estadoTurnoPersonal;
     final conductorMarcado = _isConductorAttendanceMarked;
     final cuadrillaCompleta = _isCrewAttendanceComplete;
-    final puedeIniciar = isDriver && conductorMarcado && cuadrillaCompleta;
+    final puedeIniciar = isDriver && conductorMarcado;
 
     String badgeText;
     if (estadoPersonal == 'En Curso') {
@@ -627,7 +679,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       } else if (!conductorMarcado) {
         badgeText = 'Entrada pendiente';
       } else if (!cuadrillaCompleta) {
-        badgeText = 'Esperando a la cuadrilla';
+        badgeText = 'Listo (Cuadrilla incompleta)';
       } else {
         badgeText = 'Listo para iniciar';
       }
@@ -655,7 +707,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       } else if (!conductorMarcado) {
         explanatoryMsg = 'Debes registrar tu asistencia de entrada en el control superior para habilitar el inicio del recorrido.';
       } else if (!cuadrillaCompleta) {
-        explanatoryMsg = 'Toda la cuadrilla asignada debe marcar asistencia para iniciar el recorrido. Revisa los miembros pendientes abajo.';
+        explanatoryMsg = 'Tu asistencia de entrada está lista. Hay ayudantes pendientes de marcar, pero puedes iniciar el recorrido si es necesario.';
       } else {
         explanatoryMsg = 'Toda la cuadrilla está presente. Presiona el botón para iniciar el recorrido y comenzar la transmisión GPS en vivo.';
       }
@@ -1184,7 +1236,11 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      isPresent ? '✓ Presente' : '⏳ Pendiente',
+                      isPresent
+                          ? (m['hora'] != null && m['hora'].toString().isNotEmpty
+                              ? '✓ Presente (${m['hora']})'
+                              : '✓ Presente')
+                          : '⏳ Pendiente',
                       style: GoogleFonts.poppins(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
