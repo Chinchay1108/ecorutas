@@ -166,11 +166,17 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
     try {
       var trucks = await CitizenService.getActiveTrucks(
         zonaId: _assignedZone?.id,
-      ).catchError((_) => <ActiveTruck>[]);
+      ).catchError((err) {
+        debugPrint('Error getActiveTrucks zona ${_assignedZone?.id}: $err');
+        return <ActiveTruck>[];
+      });
 
       // Si no hay camiones en la zona asignada, buscar en general para no ocultar unidades activas en pruebas
       if (trucks.isEmpty && _assignedZone != null) {
-        trucks = await CitizenService.getActiveTrucks().catchError((_) => <ActiveTruck>[]);
+        trucks = await CitizenService.getActiveTrucks().catchError((err) {
+          debugPrint('Error getActiveTrucks general: $err');
+          return <ActiveTruck>[];
+        });
       }
 
       if (mounted) {
@@ -180,7 +186,9 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
         });
         _evaluateProximityAlert();
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('Excepción en _fetchActiveTrucks: $e');
+    }
   }
 
   void _buildZoneGeometry(ShiftZone zone) {
@@ -585,7 +593,7 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
             zoomControlsEnabled: false,
             polygons: _polygons,
             polylines: _polylines,
-            markers: _markers,
+            markers: Set<Marker>.of(_markers),
           ),
 
           // 2. Banner de Cabecera: Sector Asignado y Domicilio
