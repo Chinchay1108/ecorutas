@@ -9,6 +9,7 @@ import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
 import '../../../../core/widgets/eco_incident_dialog.dart';
+import '../../../../core/widgets/truck_marker_helper.dart';
 import '../../../../data/models/active_truck_model.dart';
 import '../../../../data/models/shift_model.dart';
 import '../../../../data/models/worker_incident_model.dart';
@@ -46,13 +47,24 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   Timer? _truckPollingTimer;
   LatLng? _serverTruckPosition;
   double? _serverTruckHeading;
+  BitmapDescriptor? _truckMarkerIcon;
 
   @override
   void initState() {
     super.initState();
+    _loadTruckMarkerIcon();
     DriverLocationService.lastPositionNotifier.addListener(_onPositionChanged);
     _loadShiftAndPrepareMap();
     _startTruckPolling();
+  }
+
+  Future<void> _loadTruckMarkerIcon() async {
+    try {
+      final icon = await TruckMarkerHelper.getTruckMarker();
+      if (mounted) setState(() => _truckMarkerIcon = icon);
+    } catch (e) {
+      debugPrint('Error cargando icono de camion en worker: $e');
+    }
   }
 
   @override
@@ -584,14 +596,13 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
           polylines: _polylines,
           markers: {
             ..._markers,
-            // Marcador dinámico del camión en tiempo real
+            // Marcador dinámico del camión en tiempo real (diseño camioncito de basura EcoRutas)
             if (_getEffectiveTruckPosition() != null)
               Marker(
                 markerId: const MarkerId('camion_en_vivo'),
                 position: _getEffectiveTruckPosition()!,
-                rotation: _getEffectiveTruckHeading(),
                 anchor: const Offset(0.5, 0.5),
-                icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
+                icon: _truckMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
                 infoWindow: InfoWindow(
                   title: 'Camión EcoRutas en Vivo',
                   snippet: _shift?.vehiculo != null ? 'Unidad ${_shift!.vehiculo!['placa'] ?? ''}' : 'En recorrido',
