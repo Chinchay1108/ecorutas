@@ -34,8 +34,13 @@ class WorkerService {
     return shift;
   }
 
-  static Future<Map<String, dynamic>> startShift() async {
-    final res = await ApiClient.post(ApiConfig.workerStartShift);
+  static Future<Map<String, dynamic>> startShift({double? lat, double? lng}) async {
+    final Map<String, dynamic> body = {};
+    if (lat != null && lng != null) {
+      body['lat'] = lat;
+      body['lng'] = lng;
+    }
+    final res = await ApiClient.post(ApiConfig.workerStartShift, body: body.isNotEmpty ? body : null);
     shiftStatusNotifier.value = 'En Curso';
     return res;
   }
@@ -44,5 +49,11 @@ class WorkerService {
     final res = await ApiClient.post(ApiConfig.workerFinishShift);
     shiftStatusNotifier.value = 'Finalizado';
     return res;
+  }
+
+  static Future<List<Map<String, dynamic>>> getWorkerSchedules() async {
+    final response = await ApiClient.get(ApiConfig.workerSchedules);
+    final list = response['data'] as List<dynamic>? ?? [];
+    return list.map((e) => e as Map<String, dynamic>).toList();
   }
 }

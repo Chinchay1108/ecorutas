@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -8,8 +9,10 @@ import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
 import '../../../../core/widgets/eco_incident_dialog.dart';
+import '../../../../data/models/active_truck_model.dart';
 import '../../../../data/models/shift_model.dart';
 import '../../../../data/models/worker_incident_model.dart';
+import '../../../../data/services/citizen_service.dart';
 import '../../../../data/services/driver_location_service.dart';
 import '../../../../data/services/worker_incident_service.dart';
 import '../../../../data/services/worker_service.dart';
@@ -40,10 +43,63 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   // Lista de tramos de calle (inicia vacía en producción y se alimenta de la ruta real)
   final List<Map<String, dynamic>> _segments = [];
 
+  Timer? _truckPollingTimer;
+  LatLng? _serverTruckPosition;
+  double? _serverTruckHeading;
+
   @override
   void initState() {
     super.initState();
+    DriverLocationService.lastPositionNotifier.addListener(_onPositionChanged);
     _loadShiftAndPrepareMap();
+    _startTruckPolling();
+  }
+
+  @override
+  void dispose() {
+    DriverLocationService.lastPositionNotifier.removeListener(_onPositionChanged);
+    _truckPollingTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onPositionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _startTruckPolling() {
+    _truckPollingTimer?.cancel();
+    _truckPollingTimer = Timer.periodic(const Duration(seconds: 4), (_) => _pollTruckPosition());
+  }
+
+  Future<void> _pollTruckPosition() async {
+    if (!mounted) return;
+    try {
+      final trucks = await CitizenService.getActiveTrucks(zonaId: _shift?.zona?.id).catchError((_) => <ActiveTruck>[]);
+      final matching = trucks.where((t) => _shift?.detalleId != null && t.programacionDetalleId == _shift!.detalleId).firstOrNull
+          ?? (trucks.isNotEmpty ? trucks.first : null);
+      if (matching != null && mounted) {
+        setState(() {
+          _serverTruckPosition = LatLng(matching.lat, matching.lng);
+          _serverTruckHeading = matching.rumbo;
+        });
+      }
+    } catch (_) {}
+  }
+
+  LatLng? _getEffectiveTruckPosition() {
+    final local = DriverLocationService.lastPositionNotifier.value;
+    if (local != null) {
+      return LatLng(local.latitude, local.longitude);
+    }
+    return _serverTruckPosition;
+  }
+
+  double _getEffectiveTruckHeading() {
+    final local = DriverLocationService.lastPositionNotifier.value;
+    if (local != null) {
+      return local.heading.isNaN || local.heading < 0 ? 0.0 : local.heading;
+    }
+    return _serverTruckHeading ?? 0.0;
   }
 
   Future<void> _loadShiftAndPrepareMap() async {
@@ -115,8 +171,16 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     _segments.clear();
 
     final List<LatLng> waypoints = [];
+    final List<LatLng> decodedRoutePoints = [];
 
     for (final ruta in rutas) {
+      if (ruta.polyline != null && ruta.polyline!.trim().isNotEmpty) {
+        final decoded = ShiftRoute.decodePolyline(ruta.polyline!);
+        if (decoded.isNotEmpty) {
+          decodedRoutePoints.addAll(decoded.map((p) => LatLng(p['lat']!, p['lng']!)));
+        }
+      }
+
       for (final pt in ruta.puntos) {
         final pos = LatLng(pt.lat, pt.lng);
         waypoints.add(pos);
@@ -146,13 +210,13 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
       }
     }
 
-    if (waypoints.isEmpty) return;
+    if (waypoints.isEmpty && decodedRoutePoints.isEmpty) return;
 
-    // Inicialmente trazamos línea entre waypoints por si no hay conexión
-    List<LatLng> streetPath = List.from(waypoints);
+    // Inicialmente trazamos usando polyline decodificada del servidor o waypoints
+    List<LatLng> streetPath = decodedRoutePoints.isNotEmpty ? decodedRoutePoints : List.from(waypoints);
 
-    // Consultar el trazado exacto por calles vía OSRM
-    if (waypoints.length >= 2) {
+    // Consultar el trazado exacto por calles vía OSRM solo si no vino polyline de la BD
+    if (decodedRoutePoints.isEmpty && waypoints.length >= 2) {
       try {
         final coordsStr = waypoints.map((p) => '${p.longitude},${p.latitude}').join(';');
         final url = Uri.parse('https://router.project-osrm.org/route/v1/driving/$coordsStr?overview=full&geometries=geojson&steps=true');
@@ -521,17 +585,17 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
           markers: {
             ..._markers,
             // Marcador dinámico del camión en tiempo real
-            if (DriverLocationService.lastPositionNotifier.value != null)
+            if (_getEffectiveTruckPosition() != null)
               Marker(
                 markerId: const MarkerId('camion_en_vivo'),
-                position: LatLng(
-                  DriverLocationService.lastPositionNotifier.value!.latitude,
-                  DriverLocationService.lastPositionNotifier.value!.longitude,
-                ),
-                rotation: DriverLocationService.lastPositionNotifier.value!.heading,
+                position: _getEffectiveTruckPosition()!,
+                rotation: _getEffectiveTruckHeading(),
                 anchor: const Offset(0.5, 0.5),
                 icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
-                infoWindow: const InfoWindow(title: 'Camión EcoRutas en Vivo'),
+                infoWindow: InfoWindow(
+                  title: 'Camión EcoRutas en Vivo',
+                  snippet: _shift?.vehiculo != null ? 'Unidad ${_shift!.vehiculo!['placa'] ?? ''}' : 'En recorrido',
+                ),
               ),
           },
         ),

@@ -15,8 +15,9 @@ class DriverLocationService {
   static final ValueNotifier<Position?> lastPositionNotifier = ValueNotifier<Position?>(null);
   static final ValueNotifier<int> offlineQueueNotifier = ValueNotifier<int>(0);
 
-  // Registro de última posición enviada para filtrado de paradas (evitar puntos repetidos)
+  // Registro de última posición enviada y hora del último envío
   static Position? _lastSentPosition;
+  static DateTime? _lastSentTime;
 
   // Cola local de resiliencia offline ante pérdida de señal 4G
   static final List<Map<String, dynamic>> _offlineQueue = [];
@@ -52,9 +53,14 @@ class DriverLocationService {
     _isTransmitting = true;
     transmittingNotifier.value = true;
     _sessionBreadcrumbs.clear();
+    _lastSentPosition = null;
+    _lastSentTime = null;
 
     final hasPerm = await checkAndRequestPermission();
-    if (!hasPerm) return;
+    if (!hasPerm) {
+      debugPrint('[GPS Tracker] Permiso de ubicación no otorgado.');
+      return;
+    }
 
     // Primer envío inmediato
     await _sendCurrentLocation();
@@ -73,37 +79,45 @@ class DriverLocationService {
     _activeDetalleId = null;
     transmittingNotifier.value = false;
     _lastSentPosition = null;
+    _lastSentTime = null;
   }
 
   static Future<void> _sendCurrentLocation() async {
     if (!_isTransmitting || _activeDetalleId == null) return;
 
     try {
-      LocationSettings locationSettings;
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        locationSettings = AndroidSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 3,
-          forceLocationManager: false,
-          intervalDuration: const Duration(seconds: ApiConfig.gpsBroadcastIntervalSeconds),
-          foregroundNotificationConfig: const ForegroundNotificationConfig(
-            notificationText: "Transmitiendo ubicación de recolección en tiempo real",
-            notificationTitle: "EcoRutas - Unidad en Ruta",
-            enableWakeLock: true,
-          ),
-        );
-      } else {
-        locationSettings = const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 4),
+      Position position;
+      try {
+        LocationSettings locationSettings;
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+          locationSettings = AndroidSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 3,
+            forceLocationManager: false,
+            intervalDuration: const Duration(seconds: ApiConfig.gpsBroadcastIntervalSeconds),
+            foregroundNotificationConfig: const ForegroundNotificationConfig(
+              notificationText: "Transmitiendo ubicación de recolección en tiempo real",
+              notificationTitle: "EcoRutas - Unidad en Ruta",
+              enableWakeLock: true,
+            ),
+          );
+        } else {
+          locationSettings = const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 5),
+          );
+        }
+
+        position = await Geolocator.getCurrentPosition(locationSettings: locationSettings);
+      } catch (err) {
+        // Fallback inmediato si AndroidSettings falla por permisos de notificación o servicio
+        position = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 5),
         );
       }
 
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: locationSettings,
-      );
-
-      // Actualizar siempre el notificador en vivo (para que la UI y el ciudadano sepan que la app está viva)
+      // Actualizar siempre el notificador en vivo (para que la UI y el mapa sepan que el GPS está activo)
       lastPositionNotifier.value = position;
       _sessionBreadcrumbs.add({
         'lat': position.latitude,
@@ -113,8 +127,7 @@ class DriverLocationService {
       final speedKmh = (position.speed * 3.6).clamp(0.0, 150.0);
 
       // Filtro de camión detenido:
-      // Si la distancia al último punto es < 10m y la velocidad es < 2 km/h,
-      // se clasifica como detenido.
+      // Si la distancia al último punto es < 10m y la velocidad es < 2 km/h
       bool isStationary = false;
       if (_lastSentPosition != null) {
         final distanceMeters = Geolocator.distanceBetween(
@@ -128,23 +141,27 @@ class DriverLocationService {
         }
       }
 
+      final now = DateTime.now();
+
+      // Si el camión está detenido (o en pruebas en escritorio), enviar latido cada 15 segundos para mantener vivo el camión en el mapa
+      if (isStationary && _lastSentTime != null && now.difference(_lastSentTime!).inSeconds < 15) {
+        return;
+      }
+
+      _lastSentPosition = position;
+      _lastSentTime = now;
+
+      final headingValue = position.heading.isNaN || position.heading < 0.0 ? 0.0 : position.heading.clamp(0.0, 360.0);
+
       final payload = {
         'programacion_detalle_id': _activeDetalleId,
         'lat': position.latitude,
         'lng': position.longitude,
         'velocidad_kmh': speedKmh,
-        'rumbo': position.heading.clamp(0.0, 360.0),
+        'rumbo': headingValue,
         'is_stopped': isStationary,
-        'timestamp': DateTime.now().toIso8601String(),
+        'timestamp': now.toIso8601String(),
       };
-
-      // Si está detenido, se actualiza el latido pero no saturamos el historial
-      if (isStationary) {
-        // Enviar solo latido liviano de presencia cada 30 segundos (evita filas repetidas en BD)
-        return;
-      }
-
-      _lastSentPosition = position;
 
       // Intentar enviar al servidor
       try {
@@ -157,11 +174,13 @@ class DriverLocationService {
         if (_offlineQueue.isNotEmpty) {
           await _drainOfflineQueue();
         }
-      } catch (_) {
-        // Fallo de red (ej. zona sin 4G): almacenar en cola de resiliencia
+      } catch (e) {
+        debugPrint('[GPS Tracker] Fallo envío al servidor, encolando offline: $e');
         _enqueueOffline(payload);
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[GPS Tracker] Error obteniendo posición GPS: $e');
+    }
   }
 
   static void _enqueueOffline(Map<String, dynamic> payload) {
