@@ -918,9 +918,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
                           Icon(
                             !isDriver
                                 ? Icons.lock_clock_rounded
-                                : !cuadrillaCompleta
-                                    ? Icons.people_outline_rounded
-                                    : Icons.play_arrow_rounded,
+                                : Icons.play_arrow_rounded,
                             size: 20,
                           ),
                           const SizedBox(width: 8),
@@ -930,7 +928,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
                                 : !conductorMarcado
                                     ? 'Marca tu asistencia primero'
                                     : !cuadrillaCompleta
-                                        ? 'Esperando a la Cuadrilla'
+                                        ? 'Iniciar (Cuadrilla incompleta)'
                                         : 'Iniciar recorrido',
                             style: GoogleFonts.poppins(
                               fontSize: 14.5,
