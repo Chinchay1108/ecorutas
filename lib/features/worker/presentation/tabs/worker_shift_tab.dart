@@ -536,7 +536,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     final entradaMarcada = _isConductorAttendanceMarked;
     final nextType = !entradaMarcada ? 'Entrada' : (_attendance?.nextType ?? 'Salida');
     final isEntrada = nextType == 'Entrada';
-    final isCompleted = _attendance?.nextType == 'Completado' || (_attendance?.isCompleted ?? false);
+    final isCompleted = _attendance?.nextType == 'Completado' || _attendance?.jornadaStatus == 'Completado';
 
     String statusTitle = 'Control de Asistencia';
     String statusSubtitle;
