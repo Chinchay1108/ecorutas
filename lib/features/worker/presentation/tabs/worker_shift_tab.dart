@@ -532,11 +532,11 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
 
   /// Tarjeta Dinámica de Asistencia con enlace a Historial Completo
   Widget _buildAttendanceDynamicCard(ShiftAssignment? shift) {
-    // Si la API indica nextType, usarlo. Si no, calcular según entradaMarcada
+    // Si NO se ha marcado entrada para este turno/día, la acción requerida es siempre 'Entrada'
     final entradaMarcada = _isConductorAttendanceMarked;
-    final nextType = _attendance?.nextType ?? (entradaMarcada ? 'Salida' : 'Entrada');
+    final nextType = !entradaMarcada ? 'Entrada' : (_attendance?.nextType ?? 'Salida');
     final isEntrada = nextType == 'Entrada';
-    final isCompleted = nextType == 'Completado';
+    final isCompleted = _attendance?.nextType == 'Completado' || (_attendance?.isCompleted ?? false);
 
     String statusTitle = 'Control de Asistencia';
     String statusSubtitle;
@@ -680,9 +680,12 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     final conductorMarcado = _isConductorAttendanceMarked;
     final cuadrillaCompleta = _isCrewAttendanceComplete;
     final puedeIniciar = isDriver && conductorMarcado;
+    final isCancelado = shift.estadoCamion == 'Cancelado';
 
     String badgeText;
-    if (estadoPersonal == 'En Curso') {
+    if (isCancelado) {
+      badgeText = 'Programación cancelada';
+    } else if (estadoPersonal == 'En Curso') {
       badgeText = 'Recorrido en curso';
     } else if (estadoPersonal == 'Finalizado') {
       badgeText = 'Recorrido finalizado';
@@ -714,7 +717,9 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     final totalCalles = _calculateStreetsCount(shift);
 
     String explanatoryMsg;
-    if (estadoPersonal == 'Pendiente') {
+    if (isCancelado) {
+      explanatoryMsg = 'Esta programación fue cancelada por la administración. Consulta con el área de operaciones o revisa tu calendario de turnos.';
+    } else if (estadoPersonal == 'Pendiente') {
       if (!isDriver) {
         explanatoryMsg = 'Solo el conductor asignado a la unidad puede iniciar el recorrido una vez que toda la cuadrilla haya marcado asistencia.';
       } else if (!conductorMarcado) {
@@ -733,15 +738,17 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppColors.primaryDark, AppColors.primary],
+        gradient: LinearGradient(
+          colors: isCancelado
+              ? [const Color(0xFF7F1D1D), const Color(0xFF991B1B)]
+              : [AppColors.primaryDark, AppColors.primary],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: AppColors.primaryDark.withValues(alpha: 0.3),
+            color: (isCancelado ? const Color(0xFF7F1D1D) : AppColors.primaryDark).withValues(alpha: 0.3),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -750,17 +757,17 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Badge Estado Turno en Ámbar (App.tsx)
+          // Badge Estado Turno
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: AppColors.accent,
+              color: isCancelado ? const Color(0xFFFEE2E2) : AppColors.accent,
               borderRadius: BorderRadius.circular(20),
             ),
             child: Text(
               badgeText,
               style: GoogleFonts.poppins(
-                color: AppColors.accentText,
+                color: isCancelado ? const Color(0xFFDC2626) : AppColors.accentText,
                 fontSize: 11,
                 fontWeight: FontWeight.bold,
               ),
@@ -860,7 +867,32 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
           const SizedBox(height: 16),
 
           // Botón de Acción Principal en Ámbar (App.tsx)
-          if (estadoPersonal == 'Pendiente') ...[
+          if (isCancelado) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF7F1D1D).withValues(alpha: 0.3),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFF87171).withValues(alpha: 0.5)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.cancel_outlined, size: 20, color: Color(0xFFFECACA)),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Programación Cancelada',
+                    style: GoogleFonts.poppins(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: const Color(0xFFFECACA),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (estadoPersonal == 'Pendiente') ...[
             SizedBox(
               width: double.infinity,
               height: 46,

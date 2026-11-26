@@ -50,4 +50,10 @@ class WorkerService {
     shiftStatusNotifier.value = 'Finalizado';
     return res;
   }
+
+  static Future<List<Map<String, dynamic>>> getWorkerSchedules() async {
+    final response = await ApiClient.get(ApiConfig.workerSchedules);
+    final list = response['data'] as List<dynamic>? ?? [];
+    return list.map((e) => e as Map<String, dynamic>).toList();
+  }
 }

@@ -65,6 +65,7 @@ class ApiConfig {
   static String get workerShiftToday => '$baseUrl/trabajador/turno/hoy';
   static String get workerStartShift => '$baseUrl/trabajador/turno/iniciar';
   static String get workerFinishShift => '$baseUrl/trabajador/turno/finalizar';
+  static String get workerSchedules => '$baseUrl/trabajador/programaciones';
 
   // ---------------------------------------------------------------------------
   // 3. Modulo Conductor: Seguimiento GPS del Camion Recolector
