@@ -233,7 +233,7 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
       if (ruta.polyline != null && ruta.polyline!.trim().isNotEmpty) {
         final decoded = ShiftRoute.decodePolyline(ruta.polyline!);
         if (decoded.isNotEmpty) {
-          decodedRoutePoints.addAll(decoded);
+          decodedRoutePoints.addAll(decoded.map((p) => LatLng(p['lat']!, p['lng']!)));
         }
       }
       for (final pt in ruta.puntos) {

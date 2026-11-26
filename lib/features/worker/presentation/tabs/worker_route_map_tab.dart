@@ -9,7 +9,7 @@ import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
 import '../../../../core/widgets/eco_incident_dialog.dart';
-import '../../../../data/models/citizen_model.dart';
+import '../../../../data/models/active_truck_model.dart';
 import '../../../../data/models/shift_model.dart';
 import '../../../../data/models/worker_incident_model.dart';
 import '../../../../data/services/citizen_service.dart';
@@ -177,7 +177,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
       if (ruta.polyline != null && ruta.polyline!.trim().isNotEmpty) {
         final decoded = ShiftRoute.decodePolyline(ruta.polyline!);
         if (decoded.isNotEmpty) {
-          decodedRoutePoints.addAll(decoded);
+          decodedRoutePoints.addAll(decoded.map((p) => LatLng(p['lat']!, p['lng']!)));
         }
       }
 
@@ -594,7 +594,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
                 icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
                 infoWindow: InfoWindow(
                   title: 'Camión EcoRutas en Vivo',
-                  snippet: _shift?.vehiculo != null ? 'Unidad ${_shift!.vehiculo!.placa}' : 'En recorrido',
+                  snippet: _shift?.vehiculo != null ? 'Unidad ${_shift!.vehiculo!['placa'] ?? ''}' : 'En recorrido',
                 ),
               ),
           },
