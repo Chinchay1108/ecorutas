@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "573824954609",
+    "project_id": "ecorutas-c04ef",
+    "storage_bucket": "ecorutas-c04ef.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:573824954609:android:2e2b091e264ebfa100f950",
+        "android_client_info": {
+          "package_name": "com.ecorutas.ecorutas"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB9p7H_XKUv9MtejMdpHGe9eU0sfGGQn9o"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
