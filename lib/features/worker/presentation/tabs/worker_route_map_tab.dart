@@ -152,7 +152,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
           shift.isDriver &&
           shift.detalleId != null &&
           !DriverLocationService.transmittingNotifier.value) {
-        DriverLocationService.startTransmitting(shift.detalleId!);
+        DriverLocationService.startTracking(shift.detalleId!);
       }
 
       if (shift.zona != null) {

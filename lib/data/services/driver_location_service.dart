@@ -48,6 +48,8 @@ class DriverLocationService {
     return true;
   }
 
+  static Future<void> startTransmitting(int programacionDetalleId) => startTracking(programacionDetalleId);
+
   static Future<void> startTracking(int programacionDetalleId) async {
     _activeDetalleId = programacionDetalleId;
     _isTransmitting = true;
