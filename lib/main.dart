@@ -1,3 +1,5 @@
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'core/constants/app_constants.dart';
 import 'core/services/notification_service.dart';
@@ -7,8 +9,16 @@ import 'features/auth/presentation/login_screen.dart';
 import 'features/citizen/presentation/citizen_shell_screen.dart';
 import 'features/worker/presentation/worker_shell_screen.dart';
 
+@pragma('vm:entry-point')
+Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+  } catch (_) {}
   await SessionStorage.init();
   await NotificationService.init();
 

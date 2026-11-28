@@ -1,3 +1,5 @@
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../config/api_config.dart';
@@ -57,6 +59,43 @@ class NotificationService {
       await androidImplementation?.requestNotificationsPermission();
 
       _isInitialized = true;
+
+      // Inicializar Firebase Cloud Messaging (FCM)
+      try {
+        await Firebase.initializeApp();
+        final messaging = FirebaseMessaging.instance;
+        await messaging.requestPermission(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
+
+        // Obtener y registrar el token FCM real en el backend
+        final token = await messaging.getToken();
+        if (token != null && token.isNotEmpty) {
+          debugPrint('[FCM] Token obtenido: $token');
+          await registerFcmToken(token: token);
+        }
+
+        // Escuchar renovaciones de token
+        messaging.onTokenRefresh.listen((newToken) {
+          registerFcmToken(token: newToken);
+        });
+
+        // Escuchar notificaciones push recibidas con la app abierta (Foreground)
+        FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+          final notification = message.notification;
+          if (notification != null) {
+            showProximityAlert(
+              title: notification.title ?? 'EcoRutas',
+              body: notification.body ?? '',
+              force: true,
+            );
+          }
+        });
+      } catch (fcmError) {
+        debugPrint('[FCM] Firebase no disponible en este entorno: $fcmError');
+      }
     } catch (e) {
       debugPrint('Error inicializando NotificationService: $e');
     }
