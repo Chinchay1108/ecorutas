@@ -164,6 +164,8 @@ class ShiftAssignment {
     this.zona,
   });
 
+  int? get id => detalleId;
+
   bool get todaCuadrillaPresente {
     if (!entradaMarcada) return false;
     if (ayudantes.isNotEmpty) {

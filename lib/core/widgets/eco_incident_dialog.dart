@@ -11,10 +11,22 @@ import 'eco_button.dart';
 
 class EcoIncidentDialog extends StatefulWidget {
   final bool autoCaptureGps;
+  final int? programacionDetalleId;
+  final String? route;
 
-  const EcoIncidentDialog({super.key, this.autoCaptureGps = true});
+  const EcoIncidentDialog({
+    super.key,
+    this.autoCaptureGps = true,
+    this.programacionDetalleId,
+    this.route,
+  });
 
-  static Future<bool?> show(BuildContext context, {bool autoCaptureGps = true}) {
+  static Future<bool?> show(
+    BuildContext context, {
+    bool autoCaptureGps = true,
+    int? programacionDetalleId,
+    String? route,
+  }) {
     return showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -22,7 +34,11 @@ class EcoIncidentDialog extends StatefulWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (_) => EcoIncidentDialog(autoCaptureGps: autoCaptureGps),
+      builder: (_) => EcoIncidentDialog(
+        autoCaptureGps: autoCaptureGps,
+        programacionDetalleId: programacionDetalleId,
+        route: route,
+      ),
     );
   }
 
@@ -120,6 +136,8 @@ class _EcoIncidentDialogState extends State<EcoIncidentDialog> {
         lat: _capturedPosition?.latitude,
         lng: _capturedPosition?.longitude,
         photoPath: _selectedPhoto?.path,
+        programacionDetalleId: widget.programacionDetalleId,
+        route: widget.route,
       );
 
       if (!mounted) return;

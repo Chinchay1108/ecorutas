@@ -5,13 +5,13 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:http/http.dart' as http;
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/config/api_config.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
+import '../../../../core/widgets/truck_marker_helper.dart';
 import '../../../../data/models/active_truck_model.dart';
 import '../../../../data/models/shift_model.dart';
 import '../../../../data/services/citizen_service.dart';
@@ -45,13 +45,29 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
   final Set<Polygon> _polygons = {};
   final Set<Polyline> _polylines = {};
   final Set<Marker> _markers = {};
+  BitmapDescriptor? _truckMarkerIcon;
 
   @override
   void initState() {
     super.initState();
+    _loadTruckMarkerIcon();
     _loadAlertSettings();
     _checkLocationPermission();
     _loadInitialData();
+  }
+
+  Future<void> _loadTruckMarkerIcon() async {
+    try {
+      final icon = await TruckMarkerHelper.getTruckMarker();
+      if (mounted) {
+        setState(() {
+          _truckMarkerIcon = icon;
+          _updateMarkers();
+        });
+      }
+    } catch (e) {
+      debugPrint('Error cargando icono de camion en citizen: $e');
+    }
   }
 
   @override
@@ -333,15 +349,15 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
       ),
     );
 
-    // 2. Marcadores de camiones activos
+    // 2. Marcadores de camiones activos (diseño camioncito de basura EcoRutas)
+    final truckIcon = _truckMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
     for (final truck in _activeTrucks) {
       _markers.add(
         Marker(
           markerId: MarkerId('camion_${truck.programacionDetalleId}'),
           position: LatLng(truck.lat, truck.lng),
-          rotation: truck.rumbo,
           anchor: const Offset(0.5, 0.5),
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
+          icon: truckIcon,
           infoWindow: InfoWindow(
             title: 'Unidad ${truck.vehiculoPlaca}',
             snippet: '${truck.velocidadKmh.toStringAsFixed(1)} km/h · ${truck.actualizadaEn}',
