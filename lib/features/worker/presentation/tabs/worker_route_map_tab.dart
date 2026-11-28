@@ -1,10 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:http/http.dart' as http;
 import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
@@ -17,7 +15,6 @@ import '../../../../data/services/citizen_service.dart';
 import '../../../../data/services/driver_location_service.dart';
 import '../../../../data/services/worker_incident_service.dart';
 import '../../../../data/services/worker_service.dart';
-import '../screens/worker_route_audit_screen.dart';
 
 class WorkerRouteMapTab extends StatefulWidget {
   const WorkerRouteMapTab({super.key});
@@ -31,8 +28,6 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   ShiftAssignment? _shift;
   bool _isLoading = true;
   bool _hasLocationPermission = false;
-  int _viewMode = 0; // 0 = Mapa Google, 1 = Tramos de Ruta (App.tsx)
-  int? _openSegmentIndex;
 
   // Centro por defecto: Chiclayo, Lambayeque
   LatLng _center = const LatLng(-6.77137, -79.84088);
@@ -40,9 +35,6 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   final Set<Polygon> _polygons = {};
   final Set<Polyline> _polylines = {};
   final Set<Marker> _markers = {};
-
-  // Lista de tramos de calle (inicia vacía en producción y se alimenta de la ruta real)
-  final List<Map<String, dynamic>> _segments = [];
 
   Timer? _truckPollingTimer;
   LatLng? _serverTruckPosition;
@@ -75,7 +67,9 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   }
 
   void _onPositionChanged() {
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   void _startTruckPolling() {
@@ -84,103 +78,105 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   }
 
   Future<void> _pollTruckPosition() async {
-    if (!mounted) return;
     try {
       final trucks = await CitizenService.getActiveTrucks(zonaId: _shift?.zona?.id).catchError((_) => <ActiveTruck>[]);
-      final matching = trucks.where((t) => _shift?.detalleId != null && t.programacionDetalleId == _shift!.detalleId).firstOrNull
-          ?? (trucks.isNotEmpty ? trucks.first : null);
-      if (matching != null && mounted) {
+      final matchingTruck = trucks.where((t) {
+        if (_shift?.vehiculo != null) {
+          final shiftPlaca = _shift!.vehiculo!['placa']?.toString().toUpperCase();
+          if (shiftPlaca != null && t.vehiculoPlaca.toUpperCase() == shiftPlaca) return true;
+        }
+        return false;
+      }).firstOrNull ?? trucks.firstOrNull;
+
+      if (matchingTruck != null && mounted) {
         setState(() {
-          _serverTruckPosition = LatLng(matching.lat, matching.lng);
-          _serverTruckHeading = matching.rumbo;
+          _serverTruckPosition = LatLng(matchingTruck.lat, matchingTruck.lng);
+          _serverTruckHeading = matchingTruck.rumbo;
         });
       }
     } catch (_) {}
   }
 
   LatLng? _getEffectiveTruckPosition() {
-    final local = DriverLocationService.lastPositionNotifier.value;
-    if (local != null) {
-      return LatLng(local.latitude, local.longitude);
+    final driverPos = DriverLocationService.lastPositionNotifier.value;
+    if (driverPos != null) {
+      return LatLng(driverPos.latitude, driverPos.longitude);
     }
     return _serverTruckPosition;
-  }
-
-  double _getEffectiveTruckHeading() {
-    final local = DriverLocationService.lastPositionNotifier.value;
-    if (local != null) {
-      return local.heading.isNaN || local.heading < 0 ? 0.0 : local.heading;
-    }
-    return _serverTruckHeading ?? 0.0;
   }
 
   Future<void> _loadShiftAndPrepareMap() async {
     setState(() => _isLoading = true);
 
     try {
-      _hasLocationPermission = await DriverLocationService.checkAndRequestPermission();
+      LocationPermission perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
+        _hasLocationPermission = true;
+        try {
+          final pos = await Geolocator.getCurrentPosition();
+          _center = LatLng(pos.latitude, pos.longitude);
+        } catch (_) {}
+      }
     } catch (_) {}
 
     try {
-      final shift = await WorkerService.getShiftToday();
+      final shift = await WorkerService.getActiveShift();
       _shift = shift;
 
-      if (shift.zona != null) {
-        _parsePolygon(shift.zona!.perimetroGeoJson);
-        await _buildRoutePoints(shift.zona!.rutas);
+      if (shift?.zona != null) {
+        _buildZonePolygon(shift!.zona!);
+        if (shift.zona!.rutas.isNotEmpty) {
+          await _buildRoutePoints(shift.zona!.rutas);
+        }
       }
-    } catch (_) {}
-
-    try {
-      final pos = await Geolocator.getLastKnownPosition();
-      if (pos != null && mounted) {
-        _center = LatLng(pos.latitude, pos.longitude);
-      }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('Error cargando turno asignado: $e');
+    }
 
     if (mounted) {
       setState(() => _isLoading = false);
     }
   }
 
-  void _parsePolygon(String? geoJsonStr) {
-    if (geoJsonStr == null || geoJsonStr.isEmpty) return;
+  void _buildZonePolygon(ShiftZone zona) {
+    _polygons.clear();
+    final List<LatLng> coords = [];
 
-    try {
-      final decoded = jsonDecode(geoJsonStr) as Map<String, dynamic>;
-      final type = decoded['type'] as String?;
-      final coords = decoded['coordinates'] as List<dynamic>?;
+    if (zona.perimetroGeoJson != null && zona.perimetroGeoJson!.isNotEmpty) {
+      try {
+        final data = jsonDecode(zona.perimetroGeoJson!) as Map<String, dynamic>;
+        final type = data['type'] as String?;
+        final coordinates = data['coordinates'] as List<dynamic>?;
 
-      if (type == 'Polygon' && coords != null && coords.isNotEmpty) {
-        final ring = coords.first as List<dynamic>;
-        final polyPoints = ring.map((pt) {
-          final p = pt as List<dynamic>;
-          final lng = (p[0] as num).toDouble();
-          final lat = (p[1] as num).toDouble();
-          return LatLng(lat, lng);
-        }).toList();
-
-        if (polyPoints.isNotEmpty) {
-          _center = polyPoints.first;
-          _polygons.clear();
-          _polygons.add(
-            Polygon(
-              polygonId: const PolygonId('zona_perimetro'),
-              points: polyPoints,
-              strokeColor: AppColors.primary,
-              strokeWidth: 3,
-              fillColor: AppColors.primary.withValues(alpha: 0.18),
-            ),
-          );
+        if (type == 'Polygon' && coordinates != null && coordinates.isNotEmpty) {
+          final ring = coordinates.first as List<dynamic>;
+          for (final pt in ring) {
+            final p = pt as List<dynamic>;
+            coords.add(LatLng((p[1] as num).toDouble(), (p[0] as num).toDouble()));
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
+
+    if (coords.isNotEmpty) {
+      _polygons.add(
+        Polygon(
+          polygonId: PolygonId('zona_${zona.id}'),
+          points: coords,
+          strokeColor: AppColors.primary,
+          strokeWidth: 3,
+          fillColor: AppColors.primary.withValues(alpha: 0.18),
+        ),
+      );
+    }
   }
 
   Future<void> _buildRoutePoints(List<ShiftRoute> rutas) async {
     _polylines.clear();
     _markers.clear();
-    _segments.clear();
 
     final List<LatLng> waypoints = [];
     final List<LatLng> decodedRoutePoints = [];
@@ -224,72 +220,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
 
     if (waypoints.isEmpty && decodedRoutePoints.isEmpty) return;
 
-    // Inicialmente trazamos usando polyline decodificada del servidor o waypoints
-    List<LatLng> streetPath = decodedRoutePoints.isNotEmpty ? decodedRoutePoints : List.from(waypoints);
-
-    // Consultar el trazado exacto por calles vía OSRM solo si no vino polyline de la BD
-    if (decodedRoutePoints.isEmpty && waypoints.length >= 2) {
-      try {
-        final coordsStr = waypoints.map((p) => '${p.longitude},${p.latitude}').join(';');
-        final url = Uri.parse('https://router.project-osrm.org/route/v1/driving/$coordsStr?overview=full&geometries=geojson&steps=true');
-        final response = await http.get(url).timeout(const Duration(seconds: 5));
-
-        if (response.statusCode == 200) {
-          final data = jsonDecode(response.body) as Map<String, dynamic>;
-          if (data['code'] == 'Ok' && data['routes'] is List && (data['routes'] as List).isNotEmpty) {
-            final route = data['routes'][0] as Map<String, dynamic>;
-            final geometry = route['geometry'] as Map<String, dynamic>?;
-            final coordinates = geometry?['coordinates'] as List<dynamic>?;
-
-            if (coordinates != null && coordinates.isNotEmpty) {
-              streetPath = coordinates.map((c) {
-                final list = c as List<dynamic>;
-                return LatLng((list[1] as num).toDouble(), (list[0] as num).toDouble());
-              }).toList();
-            }
-
-            // Alimentar tramos reales de calles y avenidas
-            final legs = route['legs'] as List<dynamic>?;
-            if (legs != null) {
-              for (final leg in legs) {
-                final steps = (leg as Map<String, dynamic>)['steps'] as List<dynamic>?;
-                if (steps != null) {
-                  for (final step in steps) {
-                    final s = step as Map<String, dynamic>;
-                    final name = (s['name'] as String?)?.trim();
-                    final distanceM = (s['distance'] as num?)?.round() ?? 0;
-                    if (name != null && name.isNotEmpty && distanceM > 10) {
-                      _segments.add({
-                        'name': name,
-                        'distance': '$distanceM m',
-                        'status': 'pending',
-                        'issue': null,
-                      });
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      } catch (e) {
-        debugPrint('Trazado OSRM fallback a línea de waypoints: $e');
-      }
-    }
-
-    // Fallback de tramos si no se obtuvieron nombres de calles
-    if (_segments.isEmpty) {
-      for (final ruta in rutas) {
-        for (final pt in ruta.puntos) {
-          _segments.add({
-            'name': pt.direccion.isNotEmpty ? pt.direccion : 'Tramo Punto #${pt.orden}',
-            'distance': 'Punto #${pt.orden}',
-            'status': 'pending',
-            'issue': null,
-          });
-        }
-      }
-    }
+    final List<LatLng> streetPath = decodedRoutePoints.isNotEmpty ? decodedRoutePoints : List.from(waypoints);
 
     if (mounted) {
       setState(() {
@@ -306,51 +237,31 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     }
   }
 
-  void _updateSegmentStatus(int index, String newStatus) {
-    setState(() {
-      _segments[index]['status'] = newStatus;
-      if (newStatus != 'blocked') {
-        _segments[index]['issue'] = null;
-      } else if (_segments[index]['issue'] == null) {
-        _segments[index]['issue'] = 'Bloqueada por el trabajador';
-      }
-    });
-  }
-
   void _showEmergencyConfirmDialog() {
-    String selectedReason = 'Accidente de tránsito';
-    final List<String> reasons = [
-      'Accidente de tránsito',
-      'Falla mecánica grave',
-      'Agresión / Peligro inminente',
-      'Emergencia médica',
-      'Incendio o derrame',
+    String selectedReason = 'Avería Mecánica Grave';
+    final reasons = [
+      'Avería Mecánica Grave',
+      'Accidente de Tránsito',
+      'Emergencia Médica de Cuadrilla',
+      'Riesgo de Seguridad / Asalto',
+      'Bloqueo Total Infranqueable',
     ];
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: const BoxDecoration(
-                  color: Color(0xFFFEE2E2),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.warning_rounded, color: Color(0xFFDC2626), size: 24),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'ALERTA DE EMERGENCIA',
-                  style: GoogleFonts.poppins(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                    color: const Color(0xFF991B1B),
-                  ),
+              const Icon(Icons.emergency_rounded, color: Color(0xFFDC2626), size: 28),
+              const SizedBox(width: 8),
+              Text(
+                'ALERTA DE EMERGENCIA',
+                style: GoogleFonts.poppins(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                  color: const Color(0xFFDC2626),
                 ),
               ),
             ],
@@ -360,51 +271,45 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Se enviará un aviso crítico inmediato a la central y al supervisor con tu ubicación GPS en vivo.',
-                style: GoogleFonts.poppins(fontSize: 12.5, color: AppColors.title, height: 1.4),
+                'Esta alerta notificará de inmediato a la central de monitoreo municipal.',
+                style: GoogleFonts.poppins(fontSize: 13, color: AppColors.subtitle),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Text(
-                'Tipo de emergencia:',
-                style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.subtitle),
+                'Motivo de la Emergencia:',
+                style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13),
               ),
               const SizedBox(height: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: BoxDecoration(
-                  color: AppColors.secondaryLight,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.secondaryBorder),
+              DropdownButtonFormField<String>(
+                value: selectedReason,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: selectedReason,
-                    isExpanded: true,
-                    items: reasons.map((r) => DropdownMenuItem(value: r, child: Text(r, style: GoogleFonts.poppins(fontSize: 12.5)))).toList(),
-                    onChanged: (val) {
-                      if (val != null) setDialogState(() => selectedReason = val);
-                    },
-                  ),
-                ),
+                items: reasons.map((r) => DropdownMenuItem(value: r, child: Text(r, style: GoogleFonts.poppins(fontSize: 13)))).toList(),
+                onChanged: (val) {
+                  if (val != null) setDialogState(() => selectedReason = val);
+                },
               ),
             ],
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancelar', style: GoogleFonts.poppins(color: AppColors.subtitle)),
+              child: Text('Cancelar', style: GoogleFonts.poppins(color: AppColors.textSecondary)),
             ),
             ElevatedButton.icon(
               onPressed: () {
                 Navigator.of(ctx).pop();
-                _dispatchEmergencyAlert(selectedReason);
+                _triggerSosAlert(selectedReason);
               },
-              icon: const Icon(Icons.emergency_rounded, color: Colors.white, size: 18),
+              icon: const Icon(Icons.warning_amber_rounded, size: 18, color: Colors.white),
               label: Text('Emitir Alerta SOS', style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFFDC2626),
                 foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
             ),
           ],
@@ -413,19 +318,28 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     );
   }
 
-  void _dispatchEmergencyAlert(String reason) {
+  Future<void> _triggerSosAlert(String reason) async {
+    final pos = _getEffectiveTruckPosition();
+    final user = SessionStorage.user;
+    final userName = user?['nombres'] != null
+        ? '${user!['nombres']} ${user['apellidos'] ?? ''}'.trim()
+        : 'Cuadrilla';
+
     final incident = WorkerIncident(
       id: DateTime.now().millisecondsSinceEpoch,
-      author: 'Carlos Ruiz',
-      text: 'ALERTA SOS EMITIDA: $reason. Cuadrilla requiere asistencia inmediata de la central.',
-      time: 'Hace un momento',
-      type: 'worker',
-      tag: 'Emergencia',
-      route: 'Ubicación en vivo',
-      photo: false,
-      status: 'nuevo',
-      critical: true,
-      resolved: false,
+      tipo: 'Emergencia SOS',
+      tag: 'SOS',
+      descripcion: 'ALERTA SOS EMITIDA: $reason. Cuadrilla requiere asistencia inmediata de la central.',
+      fecha: DateTime.now(),
+      hora: '${DateTime.now().hour.toString().padLeft(2, '0')}:${DateTime.now().minute.toString().padLeft(2, '0')}',
+      ubicacion: 'En ruta operativa',
+      autor: userName,
+      placaVehiculo: _shift?.vehiculo?['placa']?.toString(),
+      zona: _shift?.zona?.nombre,
+      estado: 'Crítico',
+      esCritica: true,
+      lat: pos?.latitude,
+      lng: pos?.longitude,
     );
 
     WorkerIncidentService.addIncident(incident);
@@ -442,32 +356,70 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     );
   }
 
-  Future<void> _openAuditScreen() async {
-    final updated = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => WorkerRouteAuditScreen(
-          initialSegments: _segments,
-          onCompleted: () {
-            setState(() {
-              for (final s in _segments) {
-                if (s['status'] != 'blocked') s['status'] = 'done';
-              }
-            });
-          },
+  Future<void> _handleFinalizarRecorridoDirecto() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.flag_rounded, color: Color(0xFF15803D), size: 26),
+            const SizedBox(width: 8),
+            Text(
+              'Finalizar Recorrido',
+              style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 17),
+            ),
+          ],
         ),
+        content: Text(
+          '¿Estás seguro de que deseas finalizar el recorrido del turno de hoy?\n\nSe registrará la hora de cierre y el recorrido pasará a estado Finalizado.',
+          style: GoogleFonts.poppins(fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancelar', style: GoogleFonts.poppins(color: AppColors.textSecondary)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF15803D),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text(
+              'Sí, Finalizar',
+              style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
       ),
     );
 
-    if (updated == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Auditoría y cierre de recorrido registrados.',
-            style: GoogleFonts.poppins(color: Colors.white),
-          ),
-          backgroundColor: AppColors.primary,
-        ),
-      );
+    if (confirmed == true) {
+      try {
+        await WorkerService.finishShift();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Recorrido finalizado exitosamente.',
+                style: GoogleFonts.poppins(color: Colors.white),
+              ),
+              backgroundColor: AppColors.primary,
+            ),
+          );
+          await _loadShiftAndPrepareMap();
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Error al finalizar recorrido: $e', style: GoogleFonts.poppins(color: Colors.white)),
+              backgroundColor: AppColors.error,
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -477,111 +429,19 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
       return const Center(child: CircularProgressIndicator(color: AppColors.primary));
     }
 
-    final doneCount = _segments.where((s) => s['status'] == 'done').length;
-    final blockedCount = _segments.where((s) => s['status'] == 'blocked').length;
-    final totalCount = _segments.length;
-    final progressPercent = totalCount > 0 ? (doneCount / totalCount) : 0.0;
-
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
         bottom: false,
-        child: Column(
-          children: [
-            // Selector Superior de Modo: [Mapa Google] vs [Tramos de Ruta] (App.tsx)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.secondaryBorder, width: 1.2),
-                ),
-                padding: const EdgeInsets.all(4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => _viewMode = 0),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          decoration: BoxDecoration(
-                            color: _viewMode == 0 ? AppColors.primaryDark : Colors.transparent,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.map_outlined,
-                                size: 16,
-                                color: _viewMode == 0 ? Colors.white : AppColors.subtitle,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Mapa Google',
-                                style: GoogleFonts.poppins(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: _viewMode == 0 ? Colors.white : AppColors.subtitle,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => _viewMode = 1),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          decoration: BoxDecoration(
-                            color: _viewMode == 1 ? AppColors.primaryDark : Colors.transparent,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.alt_route_rounded,
-                                size: 16,
-                                color: _viewMode == 1 ? Colors.white : AppColors.subtitle,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Tramos ($doneCount/$totalCount)',
-                                style: GoogleFonts.poppins(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: _viewMode == 1 ? Colors.white : AppColors.subtitle,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // Contenido dinámico según el modo seleccionado
-            Expanded(
-              child: _viewMode == 0 ? _buildGoogleMapView() : _buildSegmentsListView(doneCount, blockedCount, totalCount, progressPercent),
-            ),
-          ],
-        ),
+        child: _buildGoogleMapView(),
       ),
     );
   }
 
-  // Vista 1: Mapa Nativo de Google Maps con capas de zona, polilínea y marcador de camión en vivo
   Widget _buildGoogleMapView() {
     return Stack(
       children: [
-        // Widget nativo de Google Maps
+        // Mapa interactivo Google Maps
         GoogleMap(
           initialCameraPosition: CameraPosition(
             target: _center,
@@ -630,20 +490,22 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    _shift?.zona != null ? 'Sector: ${_shift!.zona!.nombre}' : 'Sector Chiclayo Norte',
-                    style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.title),
+                    _shift?.zona != null ? 'Sector: ${_shift!.zona!.nombre}' : 'Sector Asignado',
+                    style: GoogleFonts.poppins(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: AppColors.title,
+                    ),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.my_location_rounded, color: AppColors.primary, size: 20),
-                  onPressed: () async {
-                    try {
-                      final pos = await Geolocator.getCurrentPosition();
-                      _googleMapController?.animateCamera(
-                        CameraUpdate.newLatLngZoom(LatLng(pos.latitude, pos.longitude), 16.0),
-                      );
-                    } catch (_) {}
+                  icon: const Icon(Icons.my_location_rounded, color: AppColors.primaryDark, size: 20),
+                  tooltip: 'Centrar en mi ubicación',
+                  onPressed: () {
+                    final pos = _getEffectiveTruckPosition() ?? _center;
+                    _googleMapController?.animateCamera(CameraUpdate.newLatLngZoom(pos, 15.5));
                   },
                 ),
               ],
@@ -653,14 +515,15 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
 
         // Botón SOS de Emergencia Flotante Superior Derecho
         Positioned(
-          top: 68,
+          top: 76,
           right: 16,
           child: FloatingActionButton.small(
             heroTag: 'sos_fab',
-            onPressed: _showEmergencyConfirmDialog,
             backgroundColor: const Color(0xFFDC2626),
             foregroundColor: Colors.white,
             elevation: 4,
+            onPressed: _showEmergencyConfirmDialog,
+            tooltip: 'Emitir Alerta SOS de Emergencia',
             child: const Icon(Icons.emergency_rounded, size: 22),
           ),
         ),
@@ -670,12 +533,12 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
           bottom: MediaQuery.of(context).padding.bottom + 16,
           left: 16,
           right: 16,
-          child: ValueListenableBuilder<String>(
+          child: ValueListenableBuilder<String?>(
             valueListenable: WorkerService.shiftStatusNotifier,
-            builder: (context, shiftStatus, _) {
-              final isEnCurso = shiftStatus == 'En Curso' || DriverLocationService.isTransmitting;
-              final isPendiente = !isEnCurso && shiftStatus != 'Finalizado';
+            builder: (context, currentStatus, _) {
               final isDriver = SessionStorage.isDriver;
+              final isEnCurso = currentStatus == 'En Curso';
+              final isPendiente = currentStatus == 'Pendiente';
 
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -727,21 +590,21 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
                     ),
                   ),
 
-                  // Botón 2: Finalizar Recorrido y Abrir Auditoría (Solo si está en curso y es conductor)
+                  // Botón 2: Finalizar Recorrido directo (Solo si está en curso y es conductor)
                   if (isEnCurso) ...[
                     const SizedBox(height: 8),
                     if (isDriver)
                       SizedBox(
                         width: double.infinity,
                         child: ElevatedButton.icon(
-                          onPressed: _openAuditScreen,
-                          icon: const Icon(Icons.fact_check_rounded, color: Colors.white, size: 20),
+                          onPressed: _handleFinalizarRecorridoDirecto,
+                          icon: const Icon(Icons.flag_rounded, color: Colors.white, size: 20),
                           label: Text(
-                            'Finalizar Recorrido / Auditoría',
+                            'Finalizar Recorrido',
                             style: GoogleFonts.poppins(fontSize: 13.5, fontWeight: FontWeight.bold),
                           ),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primaryDark,
+                            backgroundColor: const Color(0xFF15803D),
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(vertical: 12),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -775,346 +638,6 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
           ),
         ),
       ],
-    );
-  }
-
-  // Vista 2: Tramos Interactivos de Ruta (App.tsx Figma Make WorkerRoute)
-  Widget _buildSegmentsListView(int done, int blocked, int total, double progress) {
-    const statusOptions = [
-      {'key': 'pending', 'label': 'Pendiente', 'color': Color(0xFF7A7A5C)},
-      {'key': 'in-progress', 'label': 'En curso', 'color': Color(0xFFF59E0B)},
-      {'key': 'done', 'label': 'Completada', 'color': Color(0xFF3F5629)},
-      {'key': 'blocked', 'label': 'Bloqueada', 'color': Color(0xFFEA580C)},
-    ];
-
-    return ListView(
-      padding: EdgeInsets.fromLTRB(16, 6, 16, MediaQuery.of(context).padding.bottom + 20),
-      children: [
-        // 3 Tarjetas de Resumen (Total km, Completadas, Bloqueadas)
-        Row(
-          children: [
-            Expanded(
-              child: _buildMetricCard('Total km', '5.3 km', AppColors.primaryDark),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _buildMetricCard('Completadas', '$done/$total', AppColors.primaryDark),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _buildMetricCard('Bloqueadas', '$blocked', const Color(0xFFEA580C)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        // Barra de Progreso del Perímetro
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.secondaryBorder, width: 1.5),
-            boxShadow: AppStyles.cardShadow,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('Progreso del perímetro', style: GoogleFonts.poppins(fontSize: 12, color: AppColors.subtitle)),
-                  Text('${(progress * 100).round()}%', style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppColors.primaryDark)),
-                ],
-              ),
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  minHeight: 8,
-                  backgroundColor: AppColors.secondaryLight,
-                  valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primary),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        Text(
-          'Toca una calle para actualizar su estado de recolección',
-          style: GoogleFonts.poppins(fontSize: 12, color: AppColors.subtitle),
-        ),
-        const SizedBox(height: 8),
-
-        // Lista de Calles / Tramos con acordeón expandible
-        if (_segments.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.secondaryBorder),
-            ),
-            child: Center(
-              child: Text(
-                'Sin tramos cargados para la ruta actual.',
-                style: GoogleFonts.poppins(color: AppColors.subtitle, fontSize: 13),
-              ),
-            ),
-          )
-        else
-          ...List.generate(_segments.length, (index) {
-          final seg = _segments[index];
-          final status = seg['status'] as String;
-          final issue = seg['issue'] as String?;
-          final isOpen = _openSegmentIndex == index;
-          final isBlocked = status == 'blocked';
-
-          return Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            decoration: BoxDecoration(
-              color: isBlocked ? const Color(0xFFFFF7ED) : Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: isBlocked ? const Color(0xFFFED7AA) : AppColors.secondaryBorder,
-                width: 1.5,
-              ),
-              boxShadow: AppStyles.cardShadow,
-            ),
-            child: Column(
-              children: [
-                InkWell(
-                  onTap: () {
-                    setState(() {
-                      _openSegmentIndex = isOpen ? null : index;
-                    });
-                  },
-                  borderRadius: BorderRadius.circular(16),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    child: Row(
-                      children: [
-                        // Icono de estado
-                        Container(
-                          width: 30,
-                          height: 30,
-                          decoration: BoxDecoration(
-                            color: status == 'done'
-                                ? AppColors.secondaryBorder
-                                : isBlocked
-                                    ? const Color(0xFFFED7AA)
-                                    : status == 'in-progress'
-                                        ? const Color(0xFFFEF3C7)
-                                        : const Color(0xFFF1F5F9),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            status == 'done'
-                                ? Icons.check_circle_rounded
-                                : isBlocked
-                                    ? Icons.warning_rounded
-                                    : status == 'in-progress'
-                                        ? Icons.local_shipping_rounded
-                                        : Icons.fiber_manual_record,
-                            size: status == 'pending' ? 10 : 16,
-                            color: status == 'done'
-                                ? AppColors.primaryDark
-                                : isBlocked
-                                    ? const Color(0xFFEA580C)
-                                    : status == 'in-progress'
-                                        ? const Color(0xFFF59E0B)
-                                        : AppColors.subtitle,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                seg['name'] as String,
-                                style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13.5, color: AppColors.title),
-                              ),
-                              if (issue != null)
-                                Text(
-                                  issue,
-                                  style: GoogleFonts.poppins(fontSize: 11, color: const Color(0xFFEA580C), fontWeight: FontWeight.w500),
-                                ),
-                            ],
-                          ),
-                        ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(seg['distance'] as String, style: GoogleFonts.poppins(fontSize: 11.5, color: AppColors.subtitle)),
-                            Text(
-                              status == 'done'
-                                  ? 'Completada'
-                                  : isBlocked
-                                      ? 'Bloqueada'
-                                      : status == 'in-progress'
-                                          ? 'En curso'
-                                          : 'Pendiente',
-                              style: GoogleFonts.poppins(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: status == 'done'
-                                    ? AppColors.primaryDark
-                                    : isBlocked
-                                        ? const Color(0xFFEA580C)
-                                        : status == 'in-progress'
-                                            ? const Color(0xFFF59E0B)
-                                            : AppColors.subtitle,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          isOpen ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
-                          color: AppColors.subtitle,
-                          size: 18,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                // Píldoras de cambio de estado en el acordeón
-                if (isOpen)
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
-                    decoration: const BoxDecoration(
-                      border: Border(top: BorderSide(color: Color(0xFFF1F5F9), width: 1)),
-                    ),
-                    child: Row(
-                      children: statusOptions.map((opt) {
-                        final isSelected = status == opt['key'];
-                        return Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                            child: OutlinedButton(
-                              onPressed: () => _updateSegmentStatus(index, opt['key'] as String),
-                              style: OutlinedButton.styleFrom(
-                                backgroundColor: isSelected ? (opt['color'] as Color).withValues(alpha: 0.15) : Colors.white,
-                                side: BorderSide(
-                                  color: isSelected ? (opt['color'] as Color) : const Color(0xFFE2E8F0),
-                                  width: isSelected ? 1.8 : 1.0,
-                                ),
-                                padding: const EdgeInsets.symmetric(vertical: 6),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                              child: Text(
-                                opt['label'] as String,
-                                style: GoogleFonts.poppins(
-                                  fontSize: 10.5,
-                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                                  color: opt['color'] as Color,
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-              ],
-            ),
-          );
-        }),
-
-        const SizedBox(height: 12),
-
-        // Botón para abrir la Auditoría y Cierre
-        ValueListenableBuilder<String>(
-          valueListenable: WorkerService.shiftStatusNotifier,
-          builder: (context, shiftStatus, _) {
-            final isEnCurso = shiftStatus == 'En Curso' || DriverLocationService.isTransmitting;
-            final isDriver = SessionStorage.isDriver;
-
-            if (!isEnCurso) {
-              return Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  shiftStatus == 'Pendiente'
-                      ? 'El recorrido aún no ha sido iniciado'
-                      : 'Recorrido finalizado exitosamente',
-                  style: GoogleFonts.poppins(fontSize: 12.5, color: AppColors.subtitle, fontWeight: FontWeight.w500),
-                ),
-              );
-            }
-
-            if (!isDriver) {
-              return Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.secondaryBorder),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  'Solo el conductor puede finalizar el recorrido',
-                  style: GoogleFonts.poppins(fontSize: 12.5, color: AppColors.primaryDark, fontWeight: FontWeight.w600),
-                ),
-              );
-            }
-
-            return SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: _openAuditScreen,
-                icon: const Icon(Icons.fact_check_rounded, color: Colors.white),
-                label: Text(
-                  'Finalizar Recorrido y Auditar Tramos',
-                  style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primaryDark,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-              ),
-            );
-          },
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMetricCard(String label, String value, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.secondaryBorder, width: 1.5),
-        boxShadow: AppStyles.cardShadow,
-      ),
-      child: Column(
-        children: [
-          Text(
-            value,
-            style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold, color: color),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: GoogleFonts.poppins(fontSize: 11, color: AppColors.subtitle),
-          ),
-        ],
-      ),
     );
   }
 }

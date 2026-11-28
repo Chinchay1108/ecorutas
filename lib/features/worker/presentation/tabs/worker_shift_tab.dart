@@ -11,7 +11,6 @@ import '../../../../data/models/shift_model.dart';
 import '../../../../data/services/driver_location_service.dart';
 import '../../../../data/services/worker_service.dart';
 import '../screens/worker_attendance_screen.dart';
-import '../screens/worker_route_audit_screen.dart';
 import '../screens/worker_schedules_screen.dart';
 
 class WorkerShiftTab extends StatefulWidget {
@@ -321,23 +320,66 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       return;
     }
 
-    final result = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => const WorkerRouteAuditScreen(
-          initialSegments: [
-            {'name': 'Av. Principal', 'distance': '1.2 km', 'status': 'done', 'issue': null},
-            {'name': 'Calle Los Pinos', 'distance': '0.8 km', 'status': 'blocked', 'issue': 'Obras en la vía'},
-            {'name': 'Jr. Las Flores', 'distance': '0.6 km', 'status': 'done', 'issue': null},
-            {'name': 'Calle Bolívar', 'distance': '1.1 km', 'status': 'done', 'issue': null},
-            {'name': 'Av. Libertad', 'distance': '0.9 km', 'status': 'done', 'issue': null},
-            {'name': 'Calle San Martín', 'distance': '0.7 km', 'status': 'done', 'issue': null},
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.flag_rounded, color: Color(0xFF15803D), size: 26),
+            const SizedBox(width: 8),
+            Text(
+              'Finalizar Recorrido',
+              style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 17),
+            ),
           ],
         ),
+        content: Text(
+          '¿Estás seguro de que deseas finalizar el recorrido del turno de hoy?\n\nSe registrará la hora de cierre y el estado de la programación pasará a Finalizado.',
+          style: GoogleFonts.poppins(fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancelar', style: GoogleFonts.poppins(color: AppColors.textSecondary)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF15803D),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text(
+              'Sí, Finalizar',
+              style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
       ),
     );
 
-    if (result == true) {
-      await _loadData();
+    if (confirmed == true) {
+      try {
+        await WorkerService.finishShift();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Recorrido finalizado exitosamente.', style: GoogleFonts.poppins(color: Colors.white)),
+              backgroundColor: AppColors.primary,
+            ),
+          );
+          await _loadData();
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Error al finalizar recorrido: $e', style: GoogleFonts.poppins(color: Colors.white)),
+              backgroundColor: AppColors.error,
+            ),
+          );
+        }
+      }
     }
   }
 
