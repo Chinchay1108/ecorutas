@@ -563,7 +563,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
                           ? () => EcoIncidentDialog.show(
                               context,
                               autoCaptureGps: true,
-                              programacionDetalleId: _shift?.id,
+                              programacionDetalleId: _shift?.detalleId,
                               route: _shift?.zona?.nombre,
                             )
                           : () {

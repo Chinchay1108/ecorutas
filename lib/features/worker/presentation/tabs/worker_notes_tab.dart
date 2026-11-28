@@ -49,7 +49,7 @@ class _WorkerNotesTabState extends State<WorkerNotesTab> {
                     String? zoneName;
                     try {
                       final shift = await WorkerService.getShiftToday();
-                      shiftId = shift.id;
+                      shiftId = shift.detalleId;
                       zoneName = shift.zona?.nombre;
                     } catch (_) {}
                     if (context.mounted) {
