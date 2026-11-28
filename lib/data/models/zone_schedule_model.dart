@@ -47,16 +47,32 @@ class ZoneSchedule {
   });
 
   factory ZoneSchedule.fromJson(Map<String, dynamic> json) {
+    final rawDiasIso = json['dias_iso'];
+    final List<dynamic> diasIsoList = rawDiasIso is List
+        ? rawDiasIso
+        : (rawDiasIso is Map ? rawDiasIso.values.toList() : const []);
+
+    final rawDiasLabels = json['dias_labels'];
+    final List<dynamic> diasLabelsList = rawDiasLabels is List
+        ? rawDiasLabels
+        : (rawDiasLabels is Map ? rawDiasLabels.values.toList() : const []);
+
+    final rawTurnos = json['turnos'];
+    final List<dynamic> turnosList = rawTurnos is List
+        ? rawTurnos
+        : (rawTurnos is Map ? rawTurnos.values.toList() : const []);
+
     return ZoneSchedule(
-      zonaId: json['zona_id'] as int? ?? 0,
-      zonaNombre: json['zona_nombre'] as String? ?? '',
-      zonaCodigo: json['zona_codigo'] as String? ?? '',
-      diasIso: (json['dias_iso'] as List<dynamic>? ?? []).map((e) => e as int).toList(),
-      diasLabels: (json['dias_labels'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
-      turnos: (json['turnos'] as List<dynamic>? ?? [])
-          .map((e) => ZoneShiftInfo.fromJson(e as Map<String, dynamic>))
+      zonaId: (json['zona_id'] as num?)?.toInt() ?? 0,
+      zonaNombre: json['zona_nombre']?.toString() ?? '',
+      zonaCodigo: json['zona_codigo']?.toString() ?? '',
+      diasIso: diasIsoList.map((e) => int.tryParse(e.toString()) ?? 0).where((d) => d > 0).toList(),
+      diasLabels: diasLabelsList.map((e) => e.toString()).toList(),
+      turnos: turnosList
+          .whereType<Map<String, dynamic>>()
+          .map((e) => ZoneShiftInfo.fromJson(e))
           .toList(),
-      estadoHoy: json['estado_hoy'] as String? ?? 'Sin servicio',
+      estadoHoy: json['estado_hoy']?.toString() ?? 'Sin servicio',
       tieneServicioHoy: json['tiene_servicio_hoy'] as bool? ?? false,
       camionEnCurso: json['camion_en_curso'] as bool? ?? false,
     );

@@ -211,6 +211,20 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       return;
     }
 
+    if (_shift != null && !_shift!.estaEnVentanaDeInicio) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _shift!.mensajeHorarioInicio ??
+                '⏳ El turno ${_shift!.turno} (${_shift!.horarioTurno}) solo puede iniciarse desde 15 minutos antes de su hora programada.',
+            style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
+          ),
+          backgroundColor: const Color(0xFFD97706),
+        ),
+      );
+      return;
+    }
+
     // Si faltan ayudantes por marcar asistencia, confirmar con el conductor
     if (!_isCrewAttendanceComplete && _crewMembers.isNotEmpty) {
       final faltantes = _crewMembers
@@ -728,7 +742,8 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     final estadoPersonal = shift.estadoTurnoPersonal;
     final conductorMarcado = _isConductorAttendanceMarked;
     final cuadrillaCompleta = _isCrewAttendanceComplete;
-    final puedeIniciar = isDriver && conductorMarcado;
+    final enVentanaHorario = shift.estaEnVentanaDeInicio;
+    final puedeIniciar = isDriver && conductorMarcado && enVentanaHorario;
     final isCancelado = shift.estadoCamion == 'Cancelado';
 
     String badgeText;
@@ -739,7 +754,9 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     } else if (estadoPersonal == 'Finalizado') {
       badgeText = 'Recorrido finalizado';
     } else {
-      if (!isDriver) {
+      if (!enVentanaHorario) {
+        badgeText = 'Programado (Aún fuera de horario)';
+      } else if (!isDriver) {
         badgeText = 'Esperando al conductor';
       } else if (!conductorMarcado) {
         badgeText = 'Entrada pendiente';
@@ -769,7 +786,10 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
     if (isCancelado) {
       explanatoryMsg = 'Esta programación fue cancelada por la administración. Consulta con el área de operaciones o revisa tu calendario de turnos.';
     } else if (estadoPersonal == 'Pendiente') {
-      if (!isDriver) {
+      if (!enVentanaHorario) {
+        explanatoryMsg = shift.mensajeHorarioInicio ??
+            'El turno ${shift.turno} inicia a las $horaInicio. Solo se permite iniciar el recorrido desde 15 minutos antes de la hora programada.';
+      } else if (!isDriver) {
         explanatoryMsg = 'Solo el conductor asignado a la unidad puede iniciar el recorrido una vez que toda la cuadrilla haya marcado asistencia.';
       } else if (!conductorMarcado) {
         explanatoryMsg = 'Debes registrar tu asistencia de entrada en el control superior para habilitar el inicio del recorrido.';
@@ -965,20 +985,22 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Icon(
-                            !isDriver
+                            (!isDriver || !enVentanaHorario)
                                 ? Icons.lock_clock_rounded
                                 : Icons.play_arrow_rounded,
                             size: 20,
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            !isDriver
-                                ? 'Esperando al Conductor'
-                                : !conductorMarcado
-                                    ? 'Marca tu asistencia primero'
-                                    : !cuadrillaCompleta
-                                        ? 'Iniciar (Cuadrilla incompleta)'
-                                        : 'Iniciar recorrido',
+                            !enVentanaHorario
+                                ? 'Habilitado 15 min antes ($horaInicio)'
+                                : !isDriver
+                                    ? 'Esperando al Conductor'
+                                    : !conductorMarcado
+                                        ? 'Marca tu asistencia primero'
+                                        : !cuadrillaCompleta
+                                            ? 'Iniciar (Cuadrilla incompleta)'
+                                            : 'Iniciar recorrido',
                             style: GoogleFonts.poppins(
                               fontSize: 14.5,
                               fontWeight: FontWeight.bold,

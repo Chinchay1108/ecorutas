@@ -142,6 +142,8 @@ class ShiftAssignment {
   final ShiftZone? zona;
   final double? ultimaLat;
   final double? ultimaLng;
+  final bool enHorarioInicio;
+  final String? mensajeHorarioInicio;
 
   ShiftAssignment({
     required this.hasSchedule,
@@ -166,9 +168,42 @@ class ShiftAssignment {
     this.zona,
     this.ultimaLat,
     this.ultimaLng,
+    this.enHorarioInicio = true,
+    this.mensajeHorarioInicio,
   });
 
   int? get id => detalleId;
+
+  /// Evalúa si el turno ya se encuentra dentro de la ventana de inicio permitida
+  /// (desde 15 minutos antes de la hora de inicio del turno).
+  bool get estaEnVentanaDeInicio {
+    if (estadoCamion == 'En Curso' || estadoTurnoPersonal == 'En Curso') return true;
+    if (!enHorarioInicio) return false;
+    if (horarioTurno.contains('-')) {
+      try {
+        final iniStr = horarioTurno.split('-').first.trim();
+        final parts = iniStr.split(':');
+        if (parts.length >= 2) {
+          final h = int.parse(parts[0]);
+          final m = int.parse(parts[1]);
+          final now = DateTime.now();
+          DateTime baseDate = now;
+          if (fecha.isNotEmpty) {
+            final parsedDate = DateTime.tryParse(fecha);
+            if (parsedDate != null) {
+              baseDate = parsedDate;
+            }
+          }
+          final scheduledStart = DateTime(baseDate.year, baseDate.month, baseDate.day, h, m);
+          final allowedStart = scheduledStart.subtract(const Duration(minutes: 15));
+          if (now.isBefore(allowedStart)) {
+            return false;
+          }
+        }
+      } catch (_) {}
+    }
+    return true;
+  }
 
   bool get todaCuadrillaPresente {
     if (!entradaMarcada) return false;
@@ -223,6 +258,8 @@ class ShiftAssignment {
       zona: json['zona'] != null ? ShiftZone.fromJson(json['zona'] as Map<String, dynamic>) : null,
       ultimaLat: (json['ultima_lat'] as num?)?.toDouble(),
       ultimaLng: (json['ultima_lng'] as num?)?.toDouble(),
+      enHorarioInicio: json['en_horario_inicio'] as bool? ?? true,
+      mensajeHorarioInicio: json['mensaje_horario_inicio'] as String?,
     );
   }
 }
