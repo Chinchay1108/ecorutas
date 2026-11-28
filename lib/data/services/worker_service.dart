@@ -3,6 +3,7 @@ import '../../core/config/api_config.dart';
 import '../../core/network/api_client.dart';
 import '../models/attendance_model.dart';
 import '../models/shift_model.dart';
+import 'driver_location_service.dart';
 
 class WorkerService {
   // Estado reactivo global del turno: 'Pendiente', 'En Curso', 'Finalizado'
@@ -31,6 +32,9 @@ class WorkerService {
     final shift = ShiftAssignment.fromJson(response);
     shiftStatusNotifier.value = shift.estadoTurnoPersonal;
     crewAttendanceReadyNotifier.value = shift.todaCuadrillaPresente;
+    if (shift.estadoCamion != 'En Curso' && DriverLocationService.isTransmitting) {
+      DriverLocationService.stopTracking();
+    }
     return shift;
   }
 
@@ -46,7 +50,9 @@ class WorkerService {
   }
 
   static Future<Map<String, dynamic>> finishShift() async {
+    DriverLocationService.stopTracking();
     final res = await ApiClient.post(ApiConfig.workerFinishShift);
+    DriverLocationService.stopTracking();
     shiftStatusNotifier.value = 'Finalizado';
     return res;
   }

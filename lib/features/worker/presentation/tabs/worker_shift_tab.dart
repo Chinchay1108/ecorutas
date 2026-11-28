@@ -157,11 +157,13 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       WorkerService.shiftStatusNotifier.value = shift.estadoTurnoPersonal;
       WorkerService.crewAttendanceReadyNotifier.value = _isCrewAttendanceComplete;
 
-      // Si el conductor tiene el turno en curso, verificar si el GPS está activo
+      // Si el conductor tiene el turno en curso, verificar si el GPS está activo; si ya finalizó, detenerlo
       if (isDriver && shift.estadoTurnoPersonal == 'En Curso' && shift.detalleId != null) {
         if (!DriverLocationService.isTransmitting) {
           DriverLocationService.startTracking(shift.detalleId!);
         }
+      } else if (DriverLocationService.isTransmitting) {
+        DriverLocationService.stopTracking();
       }
     } on ApiException catch (e) {
       if (mounted) {
