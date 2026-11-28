@@ -45,7 +45,8 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
   final Set<Polygon> _polygons = {};
   final Set<Polyline> _polylines = {};
   final Set<Marker> _markers = {};
-  BitmapDescriptor? _truckMarkerIcon;
+  BitmapDescriptor? _truckMarkerIcon = TruckMarkerHelper.cachedTruckIcon;
+  BitmapDescriptor? _homeMarkerIcon = TruckMarkerHelper.cachedHomeIcon;
 
   @override
   void initState() {
@@ -58,10 +59,13 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
 
   Future<void> _loadTruckMarkerIcon() async {
     try {
+      await TruckMarkerHelper.preload();
       final icon = await TruckMarkerHelper.getTruckMarker();
+      final homeIcon = await TruckMarkerHelper.getHomeMarker();
       if (mounted) {
         setState(() {
           _truckMarkerIcon = icon;
+          _homeMarkerIcon = homeIcon;
           _updateMarkers();
         });
       }
@@ -144,6 +148,7 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
         }
 
         _buildZoneGeometry(_assignedZone!);
+        NotificationService.registerFcmToken(zonaId: _assignedZone!.id);
 
         try {
           final schedules = await CitizenService.getSchedules();
@@ -337,11 +342,16 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
 
     // 1. Marcador de domicilio del ciudadano
     final refPoint = _citizenHomeLocation ?? _mapCenter;
+    final homeIcon = _homeMarkerIcon ??
+        TruckMarkerHelper.cachedHomeIcon ??
+        BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
     _markers.add(
       Marker(
-        markerId: const MarkerId('mi_domicilio'),
+        markerId: MarkerId(_homeMarkerIcon != null ? 'mi_domicilio_custom' : 'mi_domicilio'),
         position: refPoint,
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+        anchor: const Offset(0.5, 0.5),
+        zIndex: 10,
+        icon: homeIcon,
         infoWindow: const InfoWindow(
           title: 'Mi Domicilio',
           snippet: 'Punto de referencia para alerta de recojo',
@@ -350,13 +360,21 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
     );
 
     // 2. Marcadores de camiones activos (diseño camioncito de basura EcoRutas)
-    final truckIcon = _truckMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
+    final truckIcon = _truckMarkerIcon ??
+        TruckMarkerHelper.cachedTruckIcon ??
+        BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
+    final isCustomTruck = (_truckMarkerIcon ?? TruckMarkerHelper.cachedTruckIcon) != null;
     for (final truck in _activeTrucks) {
       _markers.add(
         Marker(
-          markerId: MarkerId('camion_${truck.programacionDetalleId}'),
+          markerId: MarkerId(
+            isCustomTruck
+                ? 'camion_custom_${truck.programacionDetalleId}'
+                : 'camion_${truck.programacionDetalleId}',
+          ),
           position: LatLng(truck.lat, truck.lng),
           anchor: const Offset(0.5, 0.5),
+          zIndex: 100,
           icon: truckIcon,
           infoWindow: InfoWindow(
             title: 'Unidad ${truck.vehiculoPlaca}',

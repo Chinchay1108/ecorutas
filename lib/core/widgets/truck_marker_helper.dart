@@ -5,10 +5,30 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 class TruckMarkerHelper {
   static BitmapDescriptor? _cachedTruckIcon;
+  static BitmapDescriptor? _cachedHomeIcon;
+  static final Map<String, BitmapDescriptor> _cachedRouteIcons = {};
+
+  static BitmapDescriptor? get cachedTruckIcon => _cachedTruckIcon;
+  static BitmapDescriptor? get cachedHomeIcon => _cachedHomeIcon;
+  static BitmapDescriptor? getCachedRoutePointIcon(String tipo) => _cachedRouteIcons[tipo];
+
+  /// Pre-genera todos los íconos personalizados al iniciar la app para que iOS y Android
+  /// los tengan disponibles sincrónicamente en el primer frame del mapa.
+  static Future<void> preload() async {
+    try {
+      await getTruckMarker();
+      await getHomeMarker();
+      await getRoutePointMarker('inicio');
+      await getRoutePointMarker('fin');
+      await getRoutePointMarker('paso');
+    } catch (e) {
+      debugPrint('Error precargando iconos de mapa: $e');
+    }
+  }
 
   /// Retorna el BitmapDescriptor con el diseño de camioncito de basura EcoRutas.
   /// Se genera una sola vez en memoria y se cachea para máximo rendimiento.
-  static Future<BitmapDescriptor> getTruckMarker({double size = 130}) async {
+  static Future<BitmapDescriptor> getTruckMarker({double size = 144}) async {
     if (_cachedTruckIcon != null) {
       return _cachedTruckIcon!;
     }
@@ -189,7 +209,7 @@ class TruckMarkerHelper {
       ..strokeWidth = 1.2;
     canvas.drawCircle(const Offset(88, 30), 3.5, pulseBorder);
 
-    // Finalizar grabación y convertir a PNG
+    // Finalizar grabación y convertir a PNG con dimensiones explícitas (compatible con iOS Retina y Android)
     final picture = pictureRecorder.endRecording();
     final image = await picture.toImage(size.toInt(), size.toInt());
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -198,7 +218,119 @@ class TruckMarkerHelper {
       return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
     }
 
-    _cachedTruckIcon = BitmapDescriptor.fromBytes(byteData.buffer.asUint8List());
+    _cachedTruckIcon = BitmapDescriptor.bytes(
+      byteData.buffer.asUint8List(),
+      width: 48,
+      height: 48,
+    );
     return _cachedTruckIcon!;
+  }
+
+  /// Genera un marcador circular limpio para puntos de ruta (inicio, fin, paso),
+  /// evitando que iOS o Android muestren punteros rojos genéricos que se confundan con el camión.
+  static Future<BitmapDescriptor> getRoutePointMarker(String tipo) async {
+    if (_cachedRouteIcons.containsKey(tipo)) {
+      return _cachedRouteIcons[tipo]!;
+    }
+
+    const double size = 72.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    const center = Offset(36, 36);
+
+    final Color mainColor = tipo == 'inicio'
+        ? const Color(0xFF16A34A)
+        : tipo == 'fin'
+            ? const Color(0xFF0F172A)
+            : const Color(0xFF0284C7);
+    final double radius = (tipo == 'inicio' || tipo == 'fin') ? 22.0 : 14.0;
+
+    // Borde blanco exterior
+    canvas.drawCircle(
+      center,
+      radius + 4,
+      Paint()..color = Colors.white,
+    );
+
+    // Círculo principal
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()..color = mainColor,
+    );
+
+    // Punto central blanco
+    canvas.drawCircle(
+      center,
+      (tipo == 'inicio' || tipo == 'fin') ? 7.0 : 5.0,
+      Paint()..color = Colors.white,
+    );
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(size.toInt(), size.toInt());
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+
+    if (byteData == null) {
+      return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure);
+    }
+
+    final double logicalSize = (tipo == 'inicio' || tipo == 'fin') ? 24.0 : 16.0;
+    final descriptor = BitmapDescriptor.bytes(
+      byteData.buffer.asUint8List(),
+      width: logicalSize,
+      height: logicalSize,
+    );
+    _cachedRouteIcons[tipo] = descriptor;
+    return descriptor;
+  }
+
+  /// Genera un marcador circular para el domicilio del ciudadano.
+  static Future<BitmapDescriptor> getHomeMarker() async {
+    if (_cachedHomeIcon != null) {
+      return _cachedHomeIcon!;
+    }
+
+    const double size = 96.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    const center = Offset(48, 48);
+
+    // Borde blanco
+    canvas.drawCircle(center, 34, Paint()..color = Colors.white);
+    // Fondo verde oscuro institucional
+    canvas.drawCircle(center, 30, Paint()..color = const Color(0xFF15803D));
+
+    // Techo de casa blanco
+    final roof = Path()
+      ..moveTo(48, 28)
+      ..lineTo(31, 44)
+      ..lineTo(36, 44)
+      ..lineTo(36, 62)
+      ..lineTo(60, 62)
+      ..lineTo(60, 44)
+      ..lineTo(65, 44)
+      ..close();
+    canvas.drawPath(roof, Paint()..color = Colors.white);
+
+    // Puerta verde
+    canvas.drawRect(
+      const Rect.fromLTWH(44, 50, 8, 12),
+      Paint()..color = const Color(0xFF15803D),
+    );
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(size.toInt(), size.toInt());
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+
+    if (byteData == null) {
+      return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
+    }
+
+    _cachedHomeIcon = BitmapDescriptor.bytes(
+      byteData.buffer.asUint8List(),
+      width: 34,
+      height: 34,
+    );
+    return _cachedHomeIcon!;
   }
 }

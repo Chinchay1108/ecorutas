@@ -40,7 +40,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   Timer? _truckPollingTimer;
   LatLng? _serverTruckPosition;
   double? _serverTruckHeading;
-  BitmapDescriptor? _truckMarkerIcon;
+  BitmapDescriptor? _truckMarkerIcon = TruckMarkerHelper.cachedTruckIcon;
 
   @override
   void initState() {
@@ -53,6 +53,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
 
   Future<void> _loadTruckMarkerIcon() async {
     try {
+      await TruckMarkerHelper.preload();
       final icon = await TruckMarkerHelper.getTruckMarker();
       if (mounted) setState(() => _truckMarkerIcon = icon);
     } catch (e) {
@@ -103,7 +104,22 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     if (driverPos != null) {
       return LatLng(driverPos.latitude, driverPos.longitude);
     }
-    return _serverTruckPosition;
+    if (_serverTruckPosition != null) {
+      return _serverTruckPosition;
+    }
+    if (_shift?.ultimaLat != null && _shift?.ultimaLng != null) {
+      return LatLng(_shift!.ultimaLat!, _shift!.ultimaLng!);
+    }
+    if (_shift?.zona?.rutas != null && _shift!.zona!.rutas.isNotEmpty) {
+      final pts = _shift!.zona!.rutas.first.puntos;
+      if (pts.isNotEmpty) {
+        return LatLng(pts.first.lat, pts.first.lng);
+      }
+    }
+    if (_shift != null && _shift!.hasSchedule) {
+      return _center;
+    }
+    return null;
   }
 
   Future<void> _loadShiftAndPrepareMap() async {
@@ -127,12 +143,26 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
       final shift = await WorkerService.getShiftToday();
       _shift = shift;
 
+      if (shift.ultimaLat != null && shift.ultimaLng != null) {
+        _serverTruckPosition = LatLng(shift.ultimaLat!, shift.ultimaLng!);
+        _center = _serverTruckPosition!;
+      }
+
+      if (shift.estadoCamion == 'En Curso' &&
+          shift.isDriver &&
+          shift.detalleId != null &&
+          !DriverLocationService.transmittingNotifier.value) {
+        DriverLocationService.startTransmitting(shift.detalleId!);
+      }
+
       if (shift.zona != null) {
         _buildZonePolygon(shift.zona!);
         if (shift.zona!.rutas.isNotEmpty) {
           await _buildRoutePoints(shift.zona!.rutas);
         }
       }
+
+      await _pollTruckPosition();
     } catch (e) {
       debugPrint('Error cargando turno asignado: $e');
     }
@@ -194,17 +224,14 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
         final pos = LatLng(pt.lat, pt.lng);
         waypoints.add(pos);
 
-        BitmapDescriptor markerIcon = BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure);
-        if (pt.tipo == 'inicio') {
-          markerIcon = BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
-        } else if (pt.tipo == 'fin') {
-          markerIcon = BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed);
-        }
+        final BitmapDescriptor markerIcon = await TruckMarkerHelper.getRoutePointMarker(pt.tipo);
 
         _markers.add(
           Marker(
             markerId: MarkerId('pt_${pt.id}'),
             position: pos,
+            anchor: const Offset(0.5, 0.5),
+            zIndex: 2,
             icon: markerIcon,
             infoWindow: InfoWindow(
               title: pt.tipo == 'inicio'
@@ -471,10 +498,13 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
             // Marcador dinámico del camión en tiempo real (diseño camioncito de basura EcoRutas)
             if (_getEffectiveTruckPosition() != null)
               Marker(
-                markerId: const MarkerId('camion_en_vivo'),
+                markerId: MarkerId(_truckMarkerIcon != null ? 'camion_en_vivo_custom' : 'camion_en_vivo'),
                 position: _getEffectiveTruckPosition()!,
                 anchor: const Offset(0.5, 0.5),
-                icon: _truckMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+                zIndex: 100,
+                icon: _truckMarkerIcon ??
+                    TruckMarkerHelper.cachedTruckIcon ??
+                    BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
                 infoWindow: InfoWindow(
                   title: 'Camión EcoRutas en Vivo',
                   snippet: _shift?.vehiculo != null ? 'Unidad ${_shift!.vehiculo!['placa'] ?? ''}' : 'En recorrido',

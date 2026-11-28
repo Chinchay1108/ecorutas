@@ -18,7 +18,7 @@ class WorkerShellScreen extends StatefulWidget {
 
 class _WorkerShellScreenState extends State<WorkerShellScreen> {
   int _currentIndex = 0;
-  String _shiftScheduleText = '06:45 – 09:30';
+  String _shiftScheduleText = 'Consultando...';
 
   @override
   void initState() {
@@ -29,15 +29,21 @@ class _WorkerShellScreenState extends State<WorkerShellScreen> {
   Future<void> _fetchQuickShiftInfo() async {
     try {
       final shift = await WorkerService.getShiftToday();
-      if (mounted && shift.hasSchedule) {
+      if (mounted) {
         setState(() {
-          if (shift.horarioTurno.isNotEmpty) {
-            _shiftScheduleText = shift.horarioTurno;
+          if (shift.hasSchedule) {
+            _shiftScheduleText = shift.horarioTurno.isNotEmpty
+                ? '${shift.turno} (${shift.horarioTurno})'
+                : shift.turno;
+          } else {
+            _shiftScheduleText = 'Sin programación activa';
           }
         });
       }
     } catch (_) {
-      // Ignorar fallas silenciosas en la cabecera rápida
+      if (mounted) {
+        setState(() => _shiftScheduleText = 'Turno Operativo');
+      }
     }
   }
 

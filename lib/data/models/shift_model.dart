@@ -140,6 +140,8 @@ class ShiftAssignment {
   final Map<String, dynamic>? conductor;
   final List<Map<String, dynamic>> ayudantes;
   final ShiftZone? zona;
+  final double? ultimaLat;
+  final double? ultimaLng;
 
   ShiftAssignment({
     required this.hasSchedule,
@@ -162,6 +164,8 @@ class ShiftAssignment {
     this.conductor,
     this.ayudantes = const [],
     this.zona,
+    this.ultimaLat,
+    this.ultimaLng,
   });
 
   int? get id => detalleId;
@@ -187,6 +191,14 @@ class ShiftAssignment {
       );
     }
 
+    final rawEstadoCamion = json['estado_camion'] as String? ?? '';
+    String rawEstadoPersonal = json['estado_turno_personal'] as String? ?? 'Pendiente';
+    if (rawEstadoCamion == 'En Curso' && rawEstadoPersonal == 'Pendiente') {
+      rawEstadoPersonal = 'En Curso';
+    } else if (rawEstadoCamion == 'Finalizado') {
+      rawEstadoPersonal = 'Finalizado';
+    }
+
     return ShiftAssignment(
       hasSchedule: true,
       detalleId: json['programacion_detalle_id'] as int?,
@@ -194,13 +206,13 @@ class ShiftAssignment {
       turno: json['turno'] as String? ?? '',
       horarioTurno: json['horario_turno'] as String? ?? '',
       colorTurno: json['color_turno'] as String? ?? '#16a34a',
-      estadoCamion: json['estado_camion'] as String? ?? '',
+      estadoCamion: rawEstadoCamion,
       rolEnTurno: json['rol_en_turno'] as String? ?? '',
       isDriver: json['es_conductor'] as bool? ?? false,
-      estadoTurnoPersonal: json['estado_turno_personal'] as String? ?? 'Pendiente',
+      estadoTurnoPersonal: rawEstadoPersonal,
       horaInicioPersonal: json['hora_inicio_personal'] as String?,
       horaFinPersonal: json['hora_fin_personal'] as String?,
-      entradaMarcada: json['asistencia_entrada_marcada'] as bool? ?? false,
+      entradaMarcada: (json['asistencia_entrada_marcada'] as bool? ?? false) || rawEstadoCamion == 'En Curso',
       asistenciaEntradaHora: json['asistencia_entrada_hora'] as String?,
       puedeIniciarTurno: json['puede_iniciar_turno'] as bool? ?? false,
       vehiculo: json['vehiculo'] as Map<String, dynamic>?,
@@ -209,6 +221,8 @@ class ShiftAssignment {
           .map((e) => e as Map<String, dynamic>)
           .toList(),
       zona: json['zona'] != null ? ShiftZone.fromJson(json['zona'] as Map<String, dynamic>) : null,
+      ultimaLat: (json['ultima_lat'] as num?)?.toDouble(),
+      ultimaLng: (json['ultima_lng'] as num?)?.toDouble(),
     );
   }
 }
