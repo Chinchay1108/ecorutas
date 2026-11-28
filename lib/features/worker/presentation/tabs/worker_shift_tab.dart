@@ -31,6 +31,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
   ShiftAssignment? _shift;
   AttendanceStatus? _attendance;
   List<AttendanceHistoryItem> _history = [];
+  List<Map<String, dynamic>> _allSchedules = [];
   bool _isLoading = true;
   String? _errorMessage;
   bool _isActionLoading = false;
@@ -41,10 +42,12 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
   bool get isDriver => _shift?.isDriver ?? SessionStorage.isDriver;
 
   bool get _isConductorAttendanceMarked {
-    if (_shift?.entradaMarcada == true) return true;
-    if (_attendance != null &&
-        _attendance!.registrosHoy.any((r) => r.tipo.toLowerCase().contains('entrada'))) {
-      return true;
+    if (_shift?.entradaMarcada == true || _shift?.estadoCamion == 'En Curso') return true;
+    if (_attendance != null) {
+      if (_attendance!.nextType.toLowerCase() == 'salida') return true;
+      if (_attendance!.registrosHoy.any((r) => r.tipo.toLowerCase().contains('entrada'))) {
+        return true;
+      }
     }
     return SessionStorage.isAttendanceMarkedToday;
   }
@@ -114,22 +117,26 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
                 : [],
           ));
       final historyFuture = WorkerService.getAttendanceHistory().catchError((_) => <AttendanceHistoryItem>[]);
+      final schedulesFuture = WorkerService.getWorkerSchedules().catchError((_) => <Map<String, dynamic>>[]);
 
       final results = await Future.wait([
         shiftFuture,
         attendanceFuture,
         historyFuture,
+        schedulesFuture,
       ]);
 
       final shift = results[0] as ShiftAssignment;
       final attendance = results[1] as AttendanceStatus;
       final history = results[2] as List<AttendanceHistoryItem>;
+      final schedules = results[3] as List<Map<String, dynamic>>;
 
       if (mounted) {
         setState(() {
           _shift = shift;
           _attendance = attendance;
           _history = history;
+          _allSchedules = schedules;
 
           if (shift.ayudantes.isNotEmpty) {
             _crewMembers = shift.ayudantes.map((a) {
@@ -1344,8 +1351,16 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
 
   /// Progreso Semanal de Turnos
   Widget _buildWeeklyProgressCard() {
-    final int turnosCompletados = _history.length;
-    final int turnosTotales = turnosCompletados > 5 ? turnosCompletados : 5;
+    final activeSchedules = _allSchedules.where((s) => (s['estado_camion']?.toString() ?? '') != 'Cancelado').toList();
+    final int completedFromSchedules = activeSchedules
+        .where((s) => (s['estado_camion']?.toString() ?? '') == 'Finalizado')
+        .length;
+    final int turnosCompletados = completedFromSchedules > 0
+        ? completedFromSchedules
+        : _history.where((h) => h.tipo.toLowerCase().contains('entrada')).length;
+    final int turnosTotales = activeSchedules.isNotEmpty
+        ? (activeSchedules.length > 5 ? 5 : activeSchedules.length)
+        : (turnosCompletados > 5 ? turnosCompletados : 5);
     final double progress = turnosTotales > 0 ? (turnosCompletados / turnosTotales).clamp(0.0, 1.0) : 0.0;
     final int pendientes = (turnosTotales - turnosCompletados).clamp(0, turnosTotales);
 
@@ -1407,7 +1422,30 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
   /// Programación de Turnos
   Widget _buildSchedulesListSection(ShiftAssignment? currentShift) {
     final List<Map<String, dynamic>> list = [];
-    if (currentShift != null && currentShift.hasSchedule) {
+    if (_allSchedules.isNotEmpty) {
+      for (final s in _allSchedules.take(5)) {
+        final zona = s['zona'] as Map<String, dynamic>?;
+        final horario = s['horario_turno']?.toString() ?? '';
+        String start = '06:45';
+        String end = '14:00';
+        if (horario.contains('-')) {
+          final parts = horario.split('-');
+          start = parts[0].trim();
+          end = parts[1].trim();
+        }
+        final estado = s['estado_camion']?.toString() ?? 'Programado';
+        list.add({
+          'date': _formatShiftDate(s['fecha']?.toString()),
+          'zone': zona?['nombre']?.toString() ?? 'Sector asignado',
+          'streets': (currentShift != null && currentShift.detalleId == s['programacion_detalle_id'])
+              ? _calculateStreetsCount(currentShift)
+              : 6,
+          'start': start,
+          'end': end,
+          'status': estado == 'Finalizado' ? 'done' : 'pending',
+        });
+      }
+    } else if (currentShift != null && currentShift.hasSchedule) {
       list.add({
         'date': _formatShiftDate(currentShift.fecha),
         'zone': currentShift.zona?.nombre ?? 'Sector asignado',

@@ -28,6 +28,7 @@ class NotificationService {
   static final FlutterLocalNotificationsPlugin _notificationsPlugin = FlutterLocalNotificationsPlugin();
   static bool _isInitialized = false;
   static DateTime? _lastNotificationTime;
+  static String? _currentFcmToken;
 
   // Lista dinámica reactiva de notificaciones
   static final List<AppNotificationItem> _notifications = [];
@@ -53,10 +54,21 @@ class NotificationService {
 
       await _notificationsPlugin.initialize(initSettings);
 
-      // Solicitar permiso explícito en Android 13+
+      // Solicitar permiso explícito en Android 13+ y crear canal de máxima prioridad para alertas con pantalla apagada
       final androidImplementation =
           _notificationsPlugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       await androidImplementation?.requestNotificationsPermission();
+      await androidImplementation?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          'ecorutas_proximity_channel',
+          'Alertas de Recojo EcoRutas',
+          description: 'Avisos en tiempo real sobre la proximidad del camión recolector',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          showBadge: true,
+        ),
+      );
 
       _isInitialized = true;
 
@@ -68,29 +80,58 @@ class NotificationService {
           alert: true,
           badge: true,
           sound: true,
+          provisional: false,
+        );
+        await messaging.setForegroundNotificationPresentationOptions(
+          alert: true,
+          badge: true,
+          sound: true,
         );
 
         // Obtener y registrar el token FCM real en el backend
         final token = await messaging.getToken();
         if (token != null && token.isNotEmpty) {
+          _currentFcmToken = token;
           debugPrint('[FCM] Token obtenido: $token');
           await registerFcmToken(token: token);
         }
 
         // Escuchar renovaciones de token
         messaging.onTokenRefresh.listen((newToken) {
+          _currentFcmToken = newToken;
           registerFcmToken(token: newToken);
         });
 
         // Escuchar notificaciones push recibidas con la app abierta (Foreground)
         FirebaseMessaging.onMessage.listen((RemoteMessage message) {
           final notification = message.notification;
-          if (notification != null) {
+          final title = notification?.title ?? message.data['title']?.toString() ?? 'EcoRutas';
+          final body = notification?.body ?? message.data['body']?.toString() ?? '';
+          if (title.isNotEmpty || body.isNotEmpty) {
             showProximityAlert(
-              title: notification.title ?? 'EcoRutas',
-              body: notification.body ?? '',
+              title: title,
+              body: body,
               force: true,
             );
+          }
+        });
+
+        // Registrar en el historial cuando el usuario abre la app desde una notificación con pantalla apagada
+        FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+          final notification = message.notification;
+          final title = notification?.title ?? message.data['title']?.toString() ?? 'EcoRutas';
+          final body = notification?.body ?? message.data['body']?.toString() ?? '';
+          if (title.isNotEmpty || body.isNotEmpty) {
+            final newItem = AppNotificationItem(
+              id: DateTime.now().millisecondsSinceEpoch.toString(),
+              title: title,
+              message: body,
+              timestamp: DateTime.now(),
+              isRead: false,
+            );
+            _notifications.insert(0, newItem);
+            notificationsNotifier.value = List.unmodifiable(_notifications);
+            _updateUnreadCount();
           }
         });
       } catch (fcmError) {
@@ -104,14 +145,25 @@ class NotificationService {
   /// Registra el token FCM del dispositivo en el backend para alertas push de proximidad
   static Future<void> registerFcmToken({String? token, int? zonaId}) async {
     try {
-      final user = SessionStorage.user;
-      final userId = user?['id']?.toString() ?? 'anon';
-      final effectiveToken = token ?? 'fcm_token_${userId}_${DateTime.now().millisecondsSinceEpoch}';
+      String? resolvedToken = token ?? _currentFcmToken;
+      if (resolvedToken == null || resolvedToken.isEmpty) {
+        try {
+          resolvedToken = await FirebaseMessaging.instance.getToken();
+          if (resolvedToken != null && resolvedToken.isNotEmpty) {
+            _currentFcmToken = resolvedToken;
+          }
+        } catch (_) {}
+      }
 
+      if (resolvedToken == null || resolvedToken.isEmpty) {
+        return;
+      }
+
+      final user = SessionStorage.user;
       await ApiClient.post(
         ApiConfig.fcmRegisterToken,
         body: {
-          'token': effectiveToken,
+          'token': resolvedToken,
           'zona_id': zonaId ?? user?['zona_id'],
           'user_type': SessionStorage.isWorker ? 'personal' : 'ciudadano',
           'device_platform': defaultTargetPlatform.name,

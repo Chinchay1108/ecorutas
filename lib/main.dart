@@ -5,6 +5,7 @@ import 'core/constants/app_constants.dart';
 import 'core/services/notification_service.dart';
 import 'core/storage/session_storage.dart';
 import 'core/theme/app_theme.dart';
+import 'core/widgets/truck_marker_helper.dart';
 import 'features/auth/presentation/login_screen.dart';
 import 'features/citizen/presentation/citizen_shell_screen.dart';
 import 'features/worker/presentation/worker_shell_screen.dart';
@@ -20,6 +21,7 @@ void main() async {
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
   } catch (_) {}
   await SessionStorage.init();
+  await TruckMarkerHelper.preload();
   await NotificationService.init();
 
   runApp(const EcoRutasApp());
