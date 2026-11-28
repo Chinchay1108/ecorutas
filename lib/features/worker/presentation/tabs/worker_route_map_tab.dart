@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -123,11 +124,11 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     } catch (_) {}
 
     try {
-      final shift = await WorkerService.getActiveShift();
+      final shift = await WorkerService.getShiftToday();
       _shift = shift;
 
-      if (shift?.zona != null) {
-        _buildZonePolygon(shift!.zona!);
+      if (shift.zona != null) {
+        _buildZonePolygon(shift.zona!);
         if (shift.zona!.rutas.isNotEmpty) {
           await _buildRoutePoints(shift.zona!.rutas);
         }
@@ -326,34 +327,45 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
         : 'Cuadrilla';
 
     final incident = WorkerIncident(
-      id: DateTime.now().millisecondsSinceEpoch,
+      id: 'sos-${DateTime.now().millisecondsSinceEpoch}',
       tipo: 'Emergencia SOS',
       tag: 'SOS',
       descripcion: 'ALERTA SOS EMITIDA: $reason. Cuadrilla requiere asistencia inmediata de la central.',
-      fecha: DateTime.now(),
       hora: '${DateTime.now().hour.toString().padLeft(2, '0')}:${DateTime.now().minute.toString().padLeft(2, '0')}',
-      ubicacion: 'En ruta operativa',
-      autor: userName,
-      placaVehiculo: _shift?.vehiculo?['placa']?.toString(),
-      zona: _shift?.zona?.nombre,
-      estado: 'Crítico',
-      esCritica: true,
+      author: userName,
+      route: _shift?.zona?.nombre,
+      estado: 'en_revision',
+      status: 'Crítico',
+      critical: true,
+      resolved: false,
       lat: pos?.latitude,
       lng: pos?.longitude,
     );
 
     WorkerIncidentService.addIncident(incident);
+    try {
+      await WorkerIncidentService.reportIncident(
+        tipo: 'Emergencia SOS',
+        descripcion: 'ALERTA SOS EMITIDA: $reason. Cuadrilla requiere asistencia inmediata de la central.',
+        lat: pos?.latitude,
+        lng: pos?.longitude,
+        route: _shift?.zona?.nombre,
+        critical: true,
+      );
+    } catch (_) {}
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '🚨 Alerta SOS enviada a central: $reason',
-          style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold),
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '🚨 Alerta SOS enviada a central: $reason',
+            style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold),
+          ),
+          backgroundColor: const Color(0xFFDC2626),
+          duration: const Duration(seconds: 5),
         ),
-        backgroundColor: const Color(0xFFDC2626),
-        duration: const Duration(seconds: 5),
-      ),
-    );
+      );
+    }
   }
 
   Future<void> _handleFinalizarRecorridoDirecto() async {
