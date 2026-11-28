@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/services/location_access.dart';
 import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
@@ -36,6 +37,7 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
   String? _errorMessage;
   bool _isActionLoading = false;
   bool _isMarkingAttendance = false;
+  late final AppLifecycleListener _locationLifecycle;
 
   List<Map<String, dynamic>> _crewMembers = [];
 
@@ -63,7 +65,24 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
   @override
   void initState() {
     super.initState();
+    _locationLifecycle = AppLifecycleListener(onResume: _resumeTracking);
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    _locationLifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _resumeTracking() async {
+    final shift = _shift;
+    final detailId = shift?.detalleId;
+    if (!isDriver || shift?.estadoTurnoPersonal != 'En Curso' || detailId == null) return;
+    final access = await LocationAccess.check(request: false);
+    if (mounted && _shift == shift && access == LocationAccess.granted) {
+      await DriverLocationService.startTracking(detailId);
+    }
   }
 
   Future<void> _loadData() async {
@@ -281,31 +300,32 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
       _isActionLoading = true;
     });
 
-    double? currentLat;
-    double? currentLng;
     try {
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 4),
-      );
-      currentLat = pos.latitude;
-      currentLng = pos.longitude;
-    } catch (_) {}
-
-    try {
-      final resp = await WorkerService.startShift(lat: currentLat, lng: currentLng);
+      final access = await LocationAccess.check();
+      if (!mounted) return;
+      Position? position;
+      if (access == LocationAccess.granted) {
+        try {
+          position = await Geolocator.getCurrentPosition(
+            locationSettings: LocationAccess.positionSettings,
+          );
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      final resp = await WorkerService.startShift(lat: position?.latitude, lng: position?.longitude);
       final esConductor = resp['es_conductor'] as bool? ?? isDriver;
       final detalleId = (resp['programacion_detalle_id'] as int?) ?? _shift?.detalleId;
 
-      if (esConductor && detalleId != null) {
+      if (esConductor && detalleId != null && access == LocationAccess.granted) {
         await DriverLocationService.startTracking(detalleId);
       }
 
       if (!mounted) return;
+      final message = resp['message']?.toString() ?? 'Recorrido iniciado exitosamente.';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            resp['message']?.toString() ?? 'Recorrido iniciado exitosamente.',
+            esConductor && access != LocationAccess.granted ? '$message ${access.message}' : message,
             style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w500),
           ),
           backgroundColor: AppColors.primary,
@@ -521,7 +541,31 @@ class _WorkerShiftTabState extends State<WorkerShiftTab> {
             ValueListenableBuilder<bool>(
               valueListenable: DriverLocationService.transmittingNotifier,
               builder: (context, isTransmitting, _) {
-                if (!isTransmitting) return const SizedBox.shrink();
+                if (!isTransmitting) {
+                  final detailId = shift.detalleId;
+                  if (shift.estadoTurnoPersonal != 'En Curso' || detailId == null) {
+                    return const SizedBox.shrink();
+                  }
+                  return ListTile(
+                    leading: const Icon(Icons.gps_off_rounded),
+                    title: const Text('GPS desactivado'),
+                    subtitle: const Text('Permite la ubicación para compartir el recorrido.'),
+                    trailing: TextButton(
+                      onPressed: () async {
+                        final access = await LocationAccess.check();
+                        if (!context.mounted || _shift != shift) return;
+                        if (access == LocationAccess.granted) {
+                          await DriverLocationService.startTracking(detailId);
+                        } else {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(access.message)),
+                          );
+                        }
+                      },
+                      child: const Text('Activar'),
+                    ),
+                  );
+                }
                 return Container(
                   margin: const EdgeInsets.only(bottom: 14),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),

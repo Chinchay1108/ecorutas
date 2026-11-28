@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:image_picker/image_picker.dart';
+import '../../../../core/widgets/eco_photo_picker.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
 import '../../../../data/models/worker_incident_model.dart';
@@ -44,7 +44,6 @@ class WorkerRouteAuditScreen extends StatefulWidget {
 class _WorkerRouteAuditScreenState extends State<WorkerRouteAuditScreen> {
   late List<RouteSegmentAuditItem> _items;
   bool _isSubmitting = false;
-  final ImagePicker _picker = ImagePicker();
 
   final List<String> _issueOptions = [
     'Obras en la vía',
@@ -76,33 +75,8 @@ class _WorkerRouteAuditScreenState extends State<WorkerRouteAuditScreen> {
   double get _percentage => _totalCount > 0 ? (_completedCount / _totalCount) * 100 : 0.0;
 
   Future<void> _pickPhoto(RouteSegmentAuditItem item) async {
-    try {
-      final XFile? picked = await _picker.pickImage(
-        source: ImageSource.camera,
-        maxWidth: 1024,
-        maxHeight: 1024,
-        imageQuality: 80,
-      );
-      if (picked != null) {
-        setState(() {
-          item.photoFile = File(picked.path);
-        });
-      }
-    } catch (_) {
-      // Fallback a galería si la cámara no está disponible
-      try {
-        final XFile? gallery = await _picker.pickImage(
-          source: ImageSource.gallery,
-          maxWidth: 1024,
-          imageQuality: 80,
-        );
-        if (gallery != null) {
-          setState(() {
-            item.photoFile = File(gallery.path);
-          });
-        }
-      } catch (_) {}
-    }
+    final image = await pickEcoPhoto(context);
+    if (image != null && mounted) setState(() => item.photoFile = image);
   }
 
   Future<void> _submitAudit() async {

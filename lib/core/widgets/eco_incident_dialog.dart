@@ -2,12 +2,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:image_picker/image_picker.dart';
+import '../services/location_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_styles.dart';
 import '../theme/app_typography.dart';
 import '../../data/services/worker_incident_service.dart';
 import 'eco_button.dart';
+import 'eco_photo_picker.dart';
 
 class EcoIncidentDialog extends StatefulWidget {
   final bool autoCaptureGps;
@@ -49,7 +50,6 @@ class EcoIncidentDialog extends StatefulWidget {
 class _EcoIncidentDialogState extends State<EcoIncidentDialog> {
   final _formKey = GlobalKey<FormState>();
   final _descripcionController = TextEditingController();
-  final ImagePicker _picker = ImagePicker();
   File? _selectedPhoto;
 
   final List<String> _tipos = [
@@ -64,6 +64,7 @@ class _EcoIncidentDialogState extends State<EcoIncidentDialog> {
 
   late String _selectedTipo;
   Position? _capturedPosition;
+  String? _gpsError;
   bool _isGettingGps = false;
   bool _isSubmitting = false;
 
@@ -85,44 +86,31 @@ class _EcoIncidentDialogState extends State<EcoIncidentDialog> {
   Future<void> _captureGps() async {
     setState(() => _isGettingGps = true);
     try {
+      final access = await LocationAccess.check();
+      if (!mounted) return;
+      if (access != LocationAccess.granted) {
+        setState(() => _gpsError = access.message);
+        return;
+      }
       final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 4),
-        ),
+        locationSettings: LocationAccess.positionSettings,
       );
       if (mounted) {
-        setState(() => _capturedPosition = pos);
+        setState(() {
+          _capturedPosition = pos;
+          _gpsError = null;
+        });
       }
-    } catch (_) {}
-    if (mounted) {
-      setState(() => _isGettingGps = false);
+    } catch (_) {
+      if (mounted) setState(() => _gpsError = 'No se pudo obtener la posición GPS.');
+    } finally {
+      if (mounted) setState(() => _isGettingGps = false);
     }
   }
 
   Future<void> _pickPhoto() async {
-    try {
-      final XFile? picked = await _picker.pickImage(
-        source: ImageSource.camera,
-        maxWidth: 1024,
-        maxHeight: 1024,
-        imageQuality: 80,
-      );
-      if (picked != null) {
-        setState(() => _selectedPhoto = File(picked.path));
-      }
-    } catch (_) {
-      try {
-        final XFile? gallery = await _picker.pickImage(
-          source: ImageSource.gallery,
-          maxWidth: 1024,
-          imageQuality: 80,
-        );
-        if (gallery != null) {
-          setState(() => _selectedPhoto = File(gallery.path));
-        }
-      } catch (_) {}
-    }
+    final image = await pickEcoPhoto(context);
+    if (image != null && mounted) setState(() => _selectedPhoto = image);
   }
 
   Future<void> _submit() async {
@@ -245,7 +233,7 @@ class _EcoIncidentDialogState extends State<EcoIncidentDialog> {
                       child: Text(
                         _isGettingGps
                             ? 'Obteniendo coordenadas GPS...'
-                            : (_capturedPosition != null
+                            : _gpsError ?? (_capturedPosition != null
                                 ? 'Ubicación GPS: ${_capturedPosition!.latitude.toStringAsFixed(4)}, ${_capturedPosition!.longitude.toStringAsFixed(4)}'
                                 : 'Sin señal GPS registrada'),
                         style: GoogleFonts.poppins(

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import '../../../core/services/location_access.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../../core/network/api_client.dart';
@@ -224,42 +225,30 @@ class _RegisterCitizenScreenState extends State<RegisterCitizenScreen> {
   Future<void> _useCurrentLocation() async {
     setState(() => _isLocatingUser = true);
     try {
-      LocationPermission perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-      }
-      if (perm == LocationPermission.deniedForever) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Permiso de GPS denegado. Habilítelo en ajustes.')),
-          );
-        }
+      final access = await LocationAccess.check();
+      if (!mounted) return;
+      if (access != LocationAccess.granted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(access.message)),
+        );
         return;
       }
-      if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
-        final pos = await Geolocator.getCurrentPosition();
-        final currentLatLng = LatLng(pos.latitude, pos.longitude);
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: LocationAccess.positionSettings,
+      );
+      final currentLatLng = LatLng(pos.latitude, pos.longitude);
+      final detected = await CitizenService.detectZone(pos.latitude, pos.longitude);
+      if (!mounted) return;
 
-        // Detectar si pertenece a una zona registrada
-        final detected = await CitizenService.detectZone(pos.latitude, pos.longitude);
-        if (detected != null) {
-          final detectedZoneId = detected.zona.id;
-          final zoneExists = _availableZones.any((z) => z.id == detectedZoneId);
-          if (zoneExists) {
-            _selectedZoneId = detectedZoneId;
-          }
+      setState(() {
+        final detectedZoneId = detected?.zona.id;
+        if (detectedZoneId != null && _availableZones.any((z) => z.id == detectedZoneId)) {
+          _selectedZoneId = detectedZoneId;
         }
-
-        if (mounted) {
-          setState(() {
-            _selectedHomeLocation = currentLatLng;
-            _updateZonePolygon(_selectedZoneId);
-            _mapController?.animateCamera(
-              CameraUpdate.newLatLngZoom(currentLatLng, 16.0),
-            );
-          });
-        }
-      }
+        _selectedHomeLocation = currentLatLng;
+        _updateZonePolygon(_selectedZoneId);
+      });
+      _mapController?.animateCamera(CameraUpdate.newLatLngZoom(currentLatLng, 16.0));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

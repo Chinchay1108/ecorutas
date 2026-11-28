@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:image_picker/image_picker.dart';
+import '../../../../core/widgets/eco_photo_picker.dart';
 import '../../../../core/config/api_config.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/storage/session_storage.dart';
@@ -67,7 +67,6 @@ class CitizenCommunityTab extends StatefulWidget {
 class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
   bool _onlyMySector = true; // Por defecto filtrado a Mi Sector
   String _selectedFilter = 'Todos'; // 'Todos', 'Puntos Críticos', 'Avisos'
-  final ImagePicker _picker = ImagePicker();
   bool _isLoading = false;
 
   // Publicaciones de la comunidad
@@ -231,9 +230,9 @@ class _CitizenCommunityTabState extends State<CitizenCommunityTab> {
                     else
                       OutlinedButton.icon(
                         onPressed: () async {
-                          final img = await _picker.pickImage(source: ImageSource.camera, maxWidth: 1024, maxHeight: 1024, imageQuality: 80);
-                          if (img != null) {
-                            setModalState(() => selectedPhoto = File(img.path));
+                          final image = await pickEcoPhoto(dialogContext);
+                          if (image != null && dialogContext.mounted) {
+                            setModalState(() => selectedPhoto = image);
                           }
                         },
                         icon: const Icon(Icons.camera_alt_outlined, size: 18),

@@ -48,13 +48,13 @@
 		</dict>
 	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>EcoRutas necesita acceso a tu ubicacion para detectar tu zona de recoleccion y seguir la ruta del camion.</string>
+	<string>EcoRutas usa tu ubicación para ubicar tu domicilio en el mapa, añadir coordenadas a incidencias y compartir la posición del camión durante un recorrido activo.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>EcoRutas necesita acceso a tu ubicacion para transmitir la posicion del camion durante el recorrido operativo.</string>
+	<string>EcoRutas comparte la ubicación del camión durante un recorrido activo, incluso cuando el conductor bloquea la pantalla.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>EcoRutas necesita acceso a la camara para adjuntar evidencia fotografica de incidencias y reportes.</string>
+	<string>EcoRutas usa la cámara para tomar fotos que adjuntas a publicaciones de la comunidad e incidencias del recorrido.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>EcoRutas necesita acceso a tu galeria para seleccionar imagenes en reportes e incidencias.</string>
+	<string>EcoRutas te permite elegir fotos para adjuntarlas a publicaciones de la comunidad e incidencias.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
@@ -25,7 +27,8 @@ class AppNotificationItem {
 }
 
 class NotificationService {
-  static final FlutterLocalNotificationsPlugin _notificationsPlugin = FlutterLocalNotificationsPlugin();
+  static final FlutterLocalNotificationsPlugin _notificationsPlugin =
+      FlutterLocalNotificationsPlugin();
   static bool _isInitialized = false;
   static DateTime? _lastNotificationTime;
   static String? _currentFcmToken;
@@ -33,19 +36,23 @@ class NotificationService {
   // Lista dinámica reactiva de notificaciones
   static final List<AppNotificationItem> _notifications = [];
   static final ValueNotifier<List<AppNotificationItem>> notificationsNotifier =
-      ValueNotifier<List<AppNotificationItem>>(List.unmodifiable(_notifications));
+      ValueNotifier<List<AppNotificationItem>>(
+        List.unmodifiable(_notifications),
+      );
   static final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
 
   static Future<void> init() async {
     if (_isInitialized) return;
 
     try {
-      const AndroidInitializationSettings androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
-      const DarwinInitializationSettings iosSettings = DarwinInitializationSettings(
-        requestAlertPermission: true,
-        requestBadgePermission: true,
-        requestSoundPermission: true,
-      );
+      const AndroidInitializationSettings androidSettings =
+          AndroidInitializationSettings('@mipmap/ic_launcher');
+      const DarwinInitializationSettings iosSettings =
+          DarwinInitializationSettings(
+            requestAlertPermission: true,
+            requestBadgePermission: true,
+            requestSoundPermission: true,
+          );
 
       const InitializationSettings initSettings = InitializationSettings(
         android: androidSettings,
@@ -55,14 +62,17 @@ class NotificationService {
       await _notificationsPlugin.initialize(initSettings);
 
       // Solicitar permiso explícito en Android 13+ y crear canal de máxima prioridad para alertas con pantalla apagada
-      final androidImplementation =
-          _notificationsPlugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      final androidImplementation = _notificationsPlugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
       await androidImplementation?.requestNotificationsPermission();
       await androidImplementation?.createNotificationChannel(
         const AndroidNotificationChannel(
           'ecorutas_proximity_channel',
           'Alertas de Recojo EcoRutas',
-          description: 'Avisos en tiempo real sobre la proximidad del camión recolector',
+          description:
+              'Avisos en tiempo real sobre la proximidad del camión recolector',
           importance: Importance.max,
           playSound: true,
           enableVibration: true,
@@ -76,64 +86,45 @@ class NotificationService {
       try {
         await Firebase.initializeApp();
         final messaging = FirebaseMessaging.instance;
-        await messaging.requestPermission(
-          alert: true,
-          badge: true,
-          sound: true,
-          provisional: false,
-        );
         await messaging.setForegroundNotificationPresentationOptions(
           alert: true,
           badge: true,
           sound: true,
         );
 
-        // Obtener y registrar el token FCM real en el backend
-        final token = await messaging.getToken();
-        if (token != null && token.isNotEmpty) {
-          _currentFcmToken = token;
-          debugPrint('[FCM] Token obtenido: $token');
-          await registerFcmToken(token: token);
-        }
-
         // Escuchar renovaciones de token
         messaging.onTokenRefresh.listen((newToken) {
           _currentFcmToken = newToken;
-          registerFcmToken(token: newToken);
+          unawaited(registerFcmToken(token: newToken));
         });
 
         // Escuchar notificaciones push recibidas con la app abierta (Foreground)
         FirebaseMessaging.onMessage.listen((RemoteMessage message) {
           final notification = message.notification;
-          final title = notification?.title ?? message.data['title']?.toString() ?? 'EcoRutas';
-          final body = notification?.body ?? message.data['body']?.toString() ?? '';
+          final title =
+              notification?.title ??
+              message.data['title']?.toString() ??
+              'EcoRutas';
+          final body =
+              notification?.body ?? message.data['body']?.toString() ?? '';
           if (title.isNotEmpty || body.isNotEmpty) {
-            showProximityAlert(
-              title: title,
-              body: body,
-              force: true,
-            );
+            if (!kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.iOS &&
+                notification != null) {
+              _recordNotification(title: title, body: body);
+            } else {
+              unawaited(
+                showProximityAlert(title: title, body: body, force: true),
+              );
+            }
           }
         });
 
         // Registrar en el historial cuando el usuario abre la app desde una notificación con pantalla apagada
-        FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-          final notification = message.notification;
-          final title = notification?.title ?? message.data['title']?.toString() ?? 'EcoRutas';
-          final body = notification?.body ?? message.data['body']?.toString() ?? '';
-          if (title.isNotEmpty || body.isNotEmpty) {
-            final newItem = AppNotificationItem(
-              id: DateTime.now().millisecondsSinceEpoch.toString(),
-              title: title,
-              message: body,
-              timestamp: DateTime.now(),
-              isRead: false,
-            );
-            _notifications.insert(0, newItem);
-            notificationsNotifier.value = List.unmodifiable(_notifications);
-            _updateUnreadCount();
-          }
-        });
+        FirebaseMessaging.onMessageOpenedApp.listen(_recordOpenedNotification);
+        unawaited(registerFcmToken());
+        final initialMessage = await messaging.getInitialMessage();
+        if (initialMessage != null) _recordOpenedNotification(initialMessage);
       } catch (fcmError) {
         debugPrint('[FCM] Firebase no disponible en este entorno: $fcmError');
       }
@@ -142,20 +133,36 @@ class NotificationService {
     }
   }
 
+  static void _recordOpenedNotification(RemoteMessage message) {
+    final notification = message.notification;
+    _recordNotification(
+      title:
+          notification?.title ??
+          message.data['title']?.toString() ??
+          'EcoRutas',
+      body: notification?.body ?? message.data['body']?.toString() ?? '',
+    );
+  }
+
   /// Registra el token FCM del dispositivo en el backend para alertas push de proximidad
   static Future<void> registerFcmToken({String? token, int? zonaId}) async {
     try {
+      if (!SessionStorage.isLoggedIn) return;
       String? resolvedToken = token ?? _currentFcmToken;
       if (resolvedToken == null || resolvedToken.isEmpty) {
-        try {
-          resolvedToken = await FirebaseMessaging.instance.getToken();
-          if (resolvedToken != null && resolvedToken.isNotEmpty) {
-            _currentFcmToken = resolvedToken;
-          }
-        } catch (_) {}
+        final messaging = FirebaseMessaging.instance;
+        if (!kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.iOS &&
+            await messaging.getAPNSToken() == null) {
+          return;
+        }
+        resolvedToken = await messaging.getToken();
+        _currentFcmToken = resolvedToken;
       }
 
-      if (resolvedToken == null || resolvedToken.isEmpty) {
+      if (resolvedToken == null ||
+          resolvedToken.isEmpty ||
+          !SessionStorage.isLoggedIn) {
         return;
       }
 
@@ -185,28 +192,22 @@ class NotificationService {
     }
 
     final now = DateTime.now();
-    if (!force && _lastNotificationTime != null && now.difference(_lastNotificationTime!).inMinutes < 3) {
+    if (!force &&
+        _lastNotificationTime != null &&
+        now.difference(_lastNotificationTime!).inMinutes < 3) {
       return;
     }
     _lastNotificationTime = now;
 
-    // Agregar al historial real de la aplicación
-    final newItem = AppNotificationItem(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      title: title,
-      message: body,
-      timestamp: now,
-      isRead: false,
-    );
-    _notifications.insert(0, newItem);
-    notificationsNotifier.value = List.unmodifiable(_notifications);
-    _updateUnreadCount();
+    _recordNotification(title: title, body: body);
 
     try {
-      const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+      const AndroidNotificationDetails
+      androidDetails = AndroidNotificationDetails(
         'ecorutas_proximity_channel',
         'Alertas de Recojo EcoRutas',
-        channelDescription: 'Avisos en tiempo real sobre la proximidad del camión recolector',
+        channelDescription:
+            'Avisos en tiempo real sobre la proximidad del camión recolector',
         importance: Importance.max,
         priority: Priority.high,
         showWhen: true,
@@ -225,15 +226,29 @@ class NotificationService {
         iOS: iosDetails,
       );
 
-      await _notificationsPlugin.show(
-        1001,
-        title,
-        body,
-        platformDetails,
-      );
+      await _notificationsPlugin.show(1001, title, body, platformDetails);
     } catch (e) {
       debugPrint('Error enviando notificación: $e');
     }
+  }
+
+  static void _recordNotification({
+    required String title,
+    required String body,
+  }) {
+    if (title.isEmpty && body.isEmpty) return;
+    final now = DateTime.now();
+    _notifications.insert(
+      0,
+      AppNotificationItem(
+        id: now.millisecondsSinceEpoch.toString(),
+        title: title,
+        message: body,
+        timestamp: now,
+      ),
+    );
+    notificationsNotifier.value = List.unmodifiable(_notifications);
+    _updateUnreadCount();
   }
 
   static void markAllAsRead() {

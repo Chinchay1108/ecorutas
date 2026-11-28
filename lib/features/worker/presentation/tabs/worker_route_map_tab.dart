@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../../../core/services/location_access.dart';
 import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_styles.dart';
@@ -29,6 +30,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   ShiftAssignment? _shift;
   bool _isLoading = true;
   bool _hasLocationPermission = false;
+  late final AppLifecycleListener _locationLifecycle;
 
   // Centro por defecto: Chiclayo, Lambayeque
   LatLng _center = const LatLng(-6.77137, -79.84088);
@@ -46,6 +48,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   void initState() {
     super.initState();
     _loadTruckMarkerIcon();
+    _locationLifecycle = AppLifecycleListener(onResume: _refreshLocationPermission);
     DriverLocationService.lastPositionNotifier.addListener(_onPositionChanged);
     _loadShiftAndPrepareMap();
     _startTruckPolling();
@@ -63,6 +66,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
 
   @override
   void dispose() {
+    _locationLifecycle.dispose();
     DriverLocationService.lastPositionNotifier.removeListener(_onPositionChanged);
     _truckPollingTimer?.cancel();
     super.dispose();
@@ -81,9 +85,6 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
 
   Future<void> _pollTruckPosition() async {
     if (_shift != null && _shift!.estadoCamion != 'En Curso') {
-      if (DriverLocationService.isTransmitting) {
-        DriverLocationService.stopTracking();
-      }
       return;
     }
     try {
@@ -141,16 +142,12 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
     setState(() => _isLoading = true);
 
     try {
-      LocationPermission perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-      }
-      if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
-        _hasLocationPermission = true;
-        try {
-          final pos = await Geolocator.getCurrentPosition();
-          _center = LatLng(pos.latitude, pos.longitude);
-        } catch (_) {}
+      await _refreshLocationPermission();
+      if (_hasLocationPermission && mounted) {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: LocationAccess.positionSettings,
+        );
+        _center = LatLng(pos.latitude, pos.longitude);
       }
     } catch (_) {}
 
@@ -186,6 +183,36 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
 
     if (mounted) {
       setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _refreshLocationPermission() async {
+    final access = await LocationAccess.check(request: false);
+    if (mounted) setState(() => _hasLocationPermission = access == LocationAccess.granted);
+  }
+
+  Future<void> _centerOnMyLocation() async {
+    final access = await LocationAccess.check();
+    if (!mounted) return;
+    setState(() => _hasLocationPermission = access == LocationAccess.granted);
+    if (!_hasLocationPermission) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(access.message)));
+      return;
+    }
+
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: LocationAccess.positionSettings,
+      );
+      if (mounted) {
+        _googleMapController?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(pos.latitude, pos.longitude), 15.5));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo obtener la posición GPS.')),
+        );
+      }
     }
   }
 
@@ -562,10 +589,7 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
                 IconButton(
                   icon: const Icon(Icons.my_location_rounded, color: AppColors.primaryDark, size: 20),
                   tooltip: 'Centrar en mi ubicación',
-                  onPressed: () {
-                    final pos = _getEffectiveTruckPosition() ?? _center;
-                    _googleMapController?.animateCamera(CameraUpdate.newLatLngZoom(pos, 15.5));
-                  },
+                  onPressed: _centerOnMyLocation,
                 ),
               ],
             ),

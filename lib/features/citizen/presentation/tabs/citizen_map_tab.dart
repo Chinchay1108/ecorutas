@@ -7,6 +7,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/config/api_config.dart';
+import '../../../../core/services/location_access.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/storage/session_storage.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -32,6 +33,7 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
   List<ActiveTruck> _activeTrucks = [];
   bool _isLoading = true;
   bool _hasLocationPermission = false;
+  late final AppLifecycleListener _locationLifecycle;
   Timer? _truckPollingTimer;
   String _scheduleSubtitle = 'Consulta la pestaña Horarios para ver la programación';
 
@@ -53,6 +55,9 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
     super.initState();
     _loadTruckMarkerIcon();
     _loadAlertSettings();
+    _locationLifecycle = AppLifecycleListener(
+      onResume: () => _checkLocationPermission(request: false),
+    );
     _checkLocationPermission();
     _loadInitialData();
   }
@@ -76,6 +81,7 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
 
   @override
   void dispose() {
+    _locationLifecycle.dispose();
     _truckPollingTimer?.cancel();
     _googleMapController?.dispose();
     super.dispose();
@@ -99,7 +105,7 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
     });
   }
 
-  Future<void> _checkLocationPermission() async {
+  Future<void> _checkLocationPermission({bool request = true}) async {
     final savedLat = SessionStorage.userLat;
     final savedLng = SessionStorage.userLng;
     if (savedLat != null && savedLng != null) {
@@ -112,22 +118,20 @@ class _CitizenMapTabState extends State<CitizenMapTab> {
     }
 
     try {
-      LocationPermission perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-      }
-      if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
-        if (mounted) setState(() => _hasLocationPermission = true);
-        if (_citizenHomeLocation == null) {
-          final pos = await Geolocator.getCurrentPosition();
-          if (mounted) {
-            setState(() {
-              _citizenHomeLocation = LatLng(pos.latitude, pos.longitude);
-              _updateMarkers();
-            });
-          }
-        }
-      }
+      final access = await LocationAccess.check(request: request);
+      if (!mounted) return;
+      final hasPermission = access == LocationAccess.granted;
+      setState(() => _hasLocationPermission = hasPermission);
+      if (!hasPermission || _citizenHomeLocation != null) return;
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: LocationAccess.positionSettings,
+      );
+      if (!mounted || !_hasLocationPermission || _citizenHomeLocation != null) return;
+      setState(() {
+        _citizenHomeLocation = LatLng(pos.latitude, pos.longitude);
+        _updateMarkers();
+      });
     } catch (_) {}
   }
 
