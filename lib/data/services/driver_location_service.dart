@@ -80,8 +80,11 @@ class DriverLocationService {
     _isTransmitting = false;
     _activeDetalleId = null;
     transmittingNotifier.value = false;
+    lastPositionNotifier.value = null;
     _lastSentPosition = null;
     _lastSentTime = null;
+    _offlineQueue.clear();
+    offlineQueueNotifier.value = 0;
   }
 
   static Future<void> _sendCurrentLocation() async {
@@ -176,6 +179,14 @@ class DriverLocationService {
         if (_offlineQueue.isNotEmpty) {
           await _drainOfflineQueue();
         }
+      } on ApiException catch (e) {
+        if (e.statusCode == 422 || e.statusCode == 403 || e.statusCode == 404) {
+          debugPrint('[GPS Tracker] Recorrido finalizado o no en curso (${e.statusCode}). Deteniendo GPS.');
+          stopTracking();
+          return;
+        }
+        debugPrint('[GPS Tracker] Fallo envío al servidor, encolando offline: $e');
+        _enqueueOffline(payload);
       } catch (e) {
         debugPrint('[GPS Tracker] Fallo envío al servidor, encolando offline: $e');
         _enqueueOffline(payload);

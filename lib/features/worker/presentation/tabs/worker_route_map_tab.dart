@@ -80,6 +80,12 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   }
 
   Future<void> _pollTruckPosition() async {
+    if (_shift != null && _shift!.estadoCamion != 'En Curso') {
+      if (DriverLocationService.isTransmitting) {
+        DriverLocationService.stopTracking();
+      }
+      return;
+    }
     try {
       final trucks = await CitizenService.getActiveTrucks(zonaId: _shift?.zona?.id).catchError((_) => <ActiveTruck>[]);
       final matchingTruck = trucks.where((t) {
@@ -100,8 +106,17 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
   }
 
   LatLng? _getEffectiveTruckPosition() {
+    // Si el recorrido ya finalizó, mostrar fija la última posición registrada al finalizar
+    if (_shift != null && _shift!.estadoCamion == 'Finalizado') {
+      if (_shift!.ultimaLat != null && _shift!.ultimaLng != null) {
+        return LatLng(_shift!.ultimaLat!, _shift!.ultimaLng!);
+      }
+      if (_serverTruckPosition != null) {
+        return _serverTruckPosition;
+      }
+    }
     final driverPos = DriverLocationService.lastPositionNotifier.value;
-    if (driverPos != null) {
+    if (driverPos != null && _shift?.estadoCamion == 'En Curso') {
       return LatLng(driverPos.latitude, driverPos.longitude);
     }
     if (_serverTruckPosition != null) {
@@ -153,6 +168,8 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
           shift.detalleId != null &&
           !DriverLocationService.transmittingNotifier.value) {
         DriverLocationService.startTracking(shift.detalleId!);
+      } else if (shift.estadoCamion != 'En Curso' && DriverLocationService.isTransmitting) {
+        DriverLocationService.stopTracking();
       }
 
       if (shift.zona != null) {
