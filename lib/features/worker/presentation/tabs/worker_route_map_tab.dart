@@ -560,7 +560,12 @@ class _WorkerRouteMapTabState extends State<WorkerRouteMapTab> {
                     width: double.infinity,
                     child: FilledButton.icon(
                       onPressed: isEnCurso
-                          ? () => EcoIncidentDialog.show(context, autoCaptureGps: true)
+                          ? () => EcoIncidentDialog.show(
+                              context,
+                              autoCaptureGps: true,
+                              programacionDetalleId: _shift?.id,
+                              route: _shift?.zona?.nombre,
+                            )
                           : () {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(

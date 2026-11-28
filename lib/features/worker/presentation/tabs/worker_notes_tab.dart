@@ -8,6 +8,7 @@ import '../../../../core/widgets/eco_button.dart';
 import '../../../../core/widgets/eco_incident_dialog.dart';
 import '../../../../data/models/worker_incident_model.dart';
 import '../../../../data/services/worker_incident_service.dart';
+import '../../../../data/services/worker_service.dart';
 
 /// Pestaña "Notas" (Bitácora & Historial de Novedades del Turno).
 /// Permite consultar las incidencias registradas y añadir nuevas observaciones operativas.
@@ -43,7 +44,23 @@ class _WorkerNotesTabState extends State<WorkerNotesTab> {
                   text: 'Registrar Nueva Observación',
                   icon: Icons.add_comment_outlined,
                   backgroundColor: AppColors.primary,
-                  onPressed: () => EcoIncidentDialog.show(context, autoCaptureGps: false),
+                  onPressed: () async {
+                    int? shiftId;
+                    String? zoneName;
+                    try {
+                      final shift = await WorkerService.getShiftToday();
+                      shiftId = shift.id;
+                      zoneName = shift.zona?.nombre;
+                    } catch (_) {}
+                    if (context.mounted) {
+                      EcoIncidentDialog.show(
+                        context,
+                        autoCaptureGps: false,
+                        programacionDetalleId: shiftId,
+                        route: zoneName,
+                      );
+                    }
+                  },
                 ),
                 const SizedBox(height: 16),
 
